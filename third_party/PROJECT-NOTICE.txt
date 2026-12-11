@@ -1,0 +1,12 @@
+Project adaptations
+
+The fixed entry-file publication and verification, local credit handling,
+license viewer, and Windows packaging are adapted from snp_ports_modify_go
+(https://github.com/ghostdavid/snp_ports_modify_go), CC BY-NC-SA 4.0.
+The port-comment interpretation follows the snp_portrule rule documents
+(CC BY-NC-SA 4.0); the Cadence integration refers to
+sigritysuite_python (https://github.com/ghostdavid/sigritysuite_python).
+The new application targets crosstalk power-sum calculation, not port editing.
+The project license is included in LICENSE. The Cadence software and its
+license are not included. Other notices in this directory apply to their
+respective third-party components.

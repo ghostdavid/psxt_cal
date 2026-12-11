@@ -1,0 +1,7 @@
+/.local/
+/build/
+/dist/
+/*.syso
+/psxt_cal_sigrity.exe
+/.idea/
+__pycache__/
