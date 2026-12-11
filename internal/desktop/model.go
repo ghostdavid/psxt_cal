@@ -3,6 +3,7 @@ package desktop
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -24,45 +25,69 @@ const single, diff = "单端模式", "差分模式"
 
 var roles = [...]string{"Victim", "FEXT", "NEXT"}
 
+type operation int
+
+const (
+	idle operation = iota
+	loading
+	sending
+)
+
 type checks struct {
-	values []bool
-	order  []int // 1-based, in the order that the user checked them
-	rank   map[int]int
+	order []int // 1-based, in the order that the user checked them
+	rank  map[int]int
+	boxes []*ui.Signal[bool]
 }
 
 func (p *checks) set(k int, on bool) {
-	idx := slices.Index(p.order, k)
-	if on && idx < 0 {
+	rank := p.rank[k]
+	if on && rank == 0 {
 		p.order = append(p.order, k)
 		p.rank[k] = len(p.order)
-	} else if !on && idx >= 0 {
-		p.order = slices.Delete(p.order, idx, idx+1)
+	} else if !on && rank != 0 {
+		p.order = slices.Delete(p.order, rank-1, rank)
 		delete(p.rank, k)
-		for i := idx; i < len(p.order); i++ {
+		for i := rank - 1; i < len(p.order); i++ {
 			p.rank[p.order[i]] = i + 1
 		}
 	}
-	p.values[k-1] = on
+	if box := p.boxes[k-1]; box != nil {
+		box.Set(on)
+	}
+}
+
+func (p *checks) box(port int) *ui.Signal[bool] {
+	if p.boxes[port-1] == nil {
+		p.boxes[port-1] = ui.NewSignal(p.rank[port] != 0)
+	}
+	return p.boxes[port-1]
+}
+
+type logLine struct {
+	id   uint64
+	text string
 }
 
 type App struct {
-	win                              *mygo.Window
-	life                             context.Context
-	stop                             context.CancelFunc
-	closing, busy                    bool
-	opts                             cadence.Options
-	threads, autoThreads, maxThreads int
-	credit, licenses                 string
-	path, mode, status               string
-	doc                              *touchstone.Document
-	session                          *cadence.Session
-	detach                           context.CancelFunc
-	generation                       uint64
-	pick                             [3]checks
-	table, journal                   ui.ListState
-	split                            float32
-	lines                            []string
-	logWidth                         float32
+	win                               *mygo.Window
+	life                              context.Context
+	stop, detach                      context.CancelFunc
+	generation                        uint64
+	closing                           bool
+	credit, licenses                  string
+	autoThreads, maxThreads           int
+	exe, entryDir, path, mode, status *ui.Signal[string]
+	threads                           *ui.Signal[float64]
+	operation                         *ui.Signal[operation]
+	doc                               *ui.Signal[*touchstone.Document]
+	session                           *ui.Signal[*cadence.Session]
+	pick                              [3]checks
+	counts                            *ui.Signal[[3]int]
+	split                             *ui.Signal[float32]
+	lines                             *ui.Signal[[]logLine]
+	logWidth                          *ui.Signal[float64]
+	about                             *ui.Signal[string]
+	nextLogID                         uint64
 }
 
 func Run(credit, licenses string, icon []byte) error {
@@ -70,8 +95,16 @@ func Run(credit, licenses string, icon []byte) error {
 	defer stop()
 	maximum := runtime.NumCPU()
 	auto := max(1, min(maximum, runtime.GOMAXPROCS(0)))
-	a := &App{life: life, stop: stop, credit: cmp.Or(credit, "关于"), licenses: licenses, threads: auto, autoThreads: auto, maxThreads: maximum, opts: cadence.Options{Exe: cadence.DefaultExe()}, mode: single, split: 75, status: "等待加载 S 参数"}
-	a.journal.FollowEnd = true
+	a := &App{
+		life: life, stop: stop, credit: cmp.Or(credit, "关于"), licenses: licenses,
+		autoThreads: auto, maxThreads: maximum, threads: ui.NewSignal(float64(auto)),
+		exe: ui.NewSignal(cadence.DefaultExe()), entryDir: ui.NewSignal(""), path: ui.NewSignal(""),
+		mode: ui.NewSignal(single), status: ui.NewSignal("等待加载 S 参数"), operation: ui.NewSignal(idle),
+		doc: ui.NewSignal[*touchstone.Document](nil), session: ui.NewSignal[*cadence.Session](nil),
+		counts: ui.NewSignal([3]int{}), split: ui.NewSignal(float32(75)),
+		lines: ui.NewSignalFunc([]logLine(nil), nil), logWidth: ui.NewSignal(0.0),
+		about: ui.NewSignal("软件版本：v" + mygo.App.Version() + "\n以下是许可证和第三方调用声明\n\n" + "加载 S 参数、选择矩阵和计算 PSFEXT、PSNEXT、PSXT 曲线时，调用本机安装的 Cadence Sigrity 及其 curvedb 接口。Cadence 不随本工具分发，需要用户自行安装并具备有效许可证。端口注释识别与表达式准备在本地完成。\n\n" + licenses),
+	}
 	a.log("就绪。请选择一个 .sNp 文件。")
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(a.view), Width: 990, Height: 730, MinWidth: 690, MinHeight: 475})
@@ -79,7 +112,7 @@ func Run(credit, licenses string, icon []byte) error {
 			_ = a.win.SetIcon(icon)
 		}
 		a.win.OnClose(func(e *mygo.CloseEvent) {
-			if a.busy {
+			if a.operation.Peek() != idle {
 				r, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Type: mygo.MessageQuestion, Title: "停止等待并关闭？", Message: "操作尚未结束，关闭本工具不会关闭 Cadence。", Detail: "已经开始的 Cadence 调用可能继续执行，请在其窗口核对结果。", Buttons: []string{"关闭本工具", "继续等待"}, DefaultButton: 1, CancelButton: 1})
 				if err != nil || r.Button != 0 {
 					e.PreventDefault()
@@ -95,23 +128,29 @@ func Run(credit, licenses string, icon []byte) error {
 
 func (a *App) log(text string) {
 	stamp := time.Now().Format("15:04:05") + "  "
-	for _, s := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		s = stamp + s
-		a.lines = append(a.lines, s)
-		w := float32(26)
-		for _, r := range s {
+	lines := slices.Clone(a.lines.Peek())
+	width := a.logWidth.Peek()
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line = stamp + line
+		a.nextLogID++
+		lines = append(lines, logLine{a.nextLogID, line})
+		w := 26.0
+		for _, r := range line {
 			if r < 128 {
 				w += 9
 			} else {
 				w += 15
 			}
 		}
-		a.logWidth = max(w, a.logWidth)
+		width = max(w, width)
 	}
-	if len(a.lines) > 2400 {
-		a.lines = slices.Clone(a.lines[len(a.lines)-2000:])
+	if len(lines) > 2400 {
+		lines = slices.Clone(lines[len(lines)-2000:])
 	}
+	a.logWidth.Set(width)
+	a.lines.Set(lines)
 }
+
 func (a *App) post(gen uint64, fn func()) {
 	if a.life.Err() != nil {
 		return
@@ -122,37 +161,26 @@ func (a *App) post(gen uint64, fn func()) {
 		}
 	})
 }
-func (a *App) postWait(ctx context.Context, gen uint64, fn func()) bool {
-	if a.life.Err() != nil {
-		return false
+
+func (a *App) reset(doc *touchstone.Document) {
+	n := 0
+	if doc != nil {
+		n = len(doc.Names)
 	}
-	done := make(chan struct{})
-	a.win.Update(func() {
-		defer close(done)
-		if !a.closing && a.generation == gen {
-			fn()
-		}
-	})
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-func (a *App) reset(n int) {
 	for i := range a.pick {
-		a.pick[i] = checks{values: make([]bool, n), rank: map[int]int{}}
+		a.pick[i] = checks{boxes: make([]*ui.Signal[bool], n), rank: map[int]int{}}
 	}
-	a.table = ui.ListState{RowHeight: 30}
+	a.counts.Set([3]int{})
+	a.doc.Set(doc)
 }
+
 func (a *App) choose() {
-	if a.busy {
+	if a.operation.Peek() != idle {
 		return
 	}
 	dir := ""
-	if a.path != "" {
-		dir = filepath.Dir(a.path)
+	if path := a.path.Peek(); path != "" {
+		dir = filepath.Dir(path)
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "加载 S 参数", DefaultPath: dir, Filters: []mygo.FileFilter{{Name: "Touchstone S 参数 (*.sNp)", Extensions: []string{"s*p"}}, {Name: "所有文件", Extensions: []string{"*"}}}})
 	if err != nil {
@@ -163,18 +191,17 @@ func (a *App) choose() {
 		a.load(paths[0])
 	}
 }
+
 func (a *App) stopWaiting() {
-	if !a.busy {
+	if a.operation.Peek() != loading {
 		return
 	}
 	a.generation++
-	if a.detach != nil {
-		a.detach()
-	}
+	a.detach()
 	a.detach = nil
-	a.session = nil
-	a.busy = false
-	a.status = "已停止等待"
+	a.session.Set(nil)
+	a.operation.Set(idle)
+	a.status.Set("已停止等待")
 	a.log("已停止等待。已进入的 Cadence 调用可能继续执行；重新加载后可计算。")
 }
 
@@ -183,30 +210,28 @@ func (a *App) load(path string) {
 	gen := a.generation
 	if a.detach != nil {
 		a.detach()
-		if a.session != nil {
+		if a.session.Peek() != nil {
 			a.log("已断开旧会话；不关闭原 Cadence 窗口。")
 		}
 	}
 	ctx, cancel := context.WithCancel(a.life)
 	a.detach = cancel
-	a.session = nil
-	a.doc = nil
-	a.reset(0)
-	a.path = path
-	a.busy = true
-	a.status = "正在读取端口"
+	a.session.Set(nil)
+	a.reset(nil)
+	a.path.Set(path)
+	a.operation.Set(loading)
+	a.status.Set("正在读取端口")
 	a.log("加载：" + path)
-	opts := a.opts
+	opts := cadence.Options{Exe: a.exe.Peek(), EntryDir: a.entryDir.Peek()}
 	note := func(s string) { a.post(gen, func() { a.log(s) }) }
 	go func() {
 		d, err := touchstone.Read(ctx, path)
 		var sess *cadence.Session
 		if err == nil {
 			a.post(gen, func() {
-				a.doc = d
-				a.path = d.Path
-				a.reset(len(d.Names))
-				a.status = "正在连接 Cadence"
+				a.path.Set(d.Path)
+				a.reset(d)
+				a.status.Set("正在连接 Cadence")
 				a.log(fmt.Sprintf("%d 端口；%s（只读抬头，未核验全矩阵）", len(d.Names), d.Source))
 			})
 			sess, err = cadence.Open(ctx, opts, note)
@@ -214,7 +239,7 @@ func (a *App) load(path string) {
 		if err == nil {
 			err = d.Unchanged()
 			if err == nil {
-				a.post(gen, func() { a.status = "正在加载到 Cadence" })
+				a.post(gen, func() { a.status.Set("正在加载到 Cadence") })
 				err = sess.Load(d.Path, len(d.Names), note)
 			}
 			if err == nil {
@@ -223,20 +248,29 @@ func (a *App) load(path string) {
 		}
 		if err != nil {
 			cancel()
-			a.post(gen, func() { a.busy = false; a.status = "加载未完成"; a.log("未就绪：" + err.Error()) })
+			if errors.Is(err, cadence.ErrCalculationUnavailable) {
+				a.post(gen, func() {
+					a.session.Set(nil)
+					a.operation.Set(idle)
+					a.status.Set("S 参数已加载，计算不可用")
+					a.log("S 参数已加载到原 Cadence 窗口。" + err.Error())
+				})
+				return
+			}
+			a.post(gen, func() { a.operation.Set(idle); a.status.Set("加载未完成"); a.log("未就绪：" + err.Error()) })
 			return
 		}
 		a.post(gen, func() {
-			a.session = sess
-			a.busy = false
-			a.status = "已加载，可选择端口"
+			a.session.Set(sess)
+			a.operation.Set(idle)
+			a.status.Set("已加载，可选择端口")
 			a.log("S 参数加载完成，Cadence 窗口保持打开。")
 		})
 		<-sess.Done()
 		if ctx.Err() == nil {
 			a.post(gen, func() {
-				a.session = nil
-				a.status = "Cadence 已断开"
+				a.session.Set(nil)
+				a.status.Set("Cadence 已断开")
 				a.log("Cadence 会话已断开；请重新加载 S 参数。")
 			})
 		}
@@ -244,33 +278,63 @@ func (a *App) load(path string) {
 	}()
 }
 
+func (a *App) updateCounts() {
+	a.counts.Set([3]int{len(a.pick[0].order), len(a.pick[1].order), len(a.pick[2].order)})
+}
+
 func (a *App) setMode() {
-	if a.mode == single && len(a.pick[0].order) > 1 {
-		k := a.pick[0].order[1]
-		a.pick[0].set(k, false)
+	if a.mode.Peek() == single && len(a.pick[0].order) > 1 {
+		a.pick[0].set(a.pick[0].order[1], false)
+		a.updateCounts()
 		a.log("切换单端模式：保留先勾选的 Victim 端口。")
 	}
 }
-func (a *App) validateCounts() string {
-	count := 1
-	if a.mode == diff {
-		count = 2
+
+func victimCount(mode string) int {
+	if mode == diff {
+		return 2
 	}
-	if len(a.pick[0].order) != count {
-		return fmt.Sprintf("Victim 需选 %d 个", count)
+	return 1
+}
+
+func (a *App) setPort(i, port int, on bool) {
+	p := &a.pick[i]
+	if i == 0 && on && p.rank[port] == 0 && len(p.order) >= victimCount(a.mode.Peek()) {
+		p.set(port, false)
+		return
 	}
-	if count == 2 {
+	if on {
+		for other := range a.pick {
+			if other != i && a.pick[other].rank[port] != 0 {
+				a.pick[other].set(port, false)
+			}
+		}
+	}
+	p.set(port, on)
+	a.updateCounts()
+}
+
+func validateCounts(mode string, counts [3]int) string {
+	want := victimCount(mode)
+	if counts[0] != want {
+		return fmt.Sprintf("Victim 需选 %d 个", want)
+	}
+	if mode == diff {
 		for i := 1; i <= 2; i++ {
-			if len(a.pick[i].order)%2 != 0 {
+			if counts[i]%2 != 0 {
 				return roles[i] + " 需选偶数个"
 			}
 		}
 	}
+	if counts[1]+counts[2] == 0 {
+		return "FEXT 和 NEXT 至少选择一列端口"
+	}
 	return ""
 }
+
 func pairList(p []int, differential bool) string {
 	if len(p) == 0 {
-		return "无（零曲线）"
+		return "未选"
 	}
 	var b strings.Builder
 	for i, k := range p {
@@ -285,39 +349,45 @@ func pairList(p []int, differential bool) string {
 	}
 	return b.String()
 }
+
 func (a *App) calculate() {
-	if a.busy || a.session == nil || a.doc == nil {
+	sess, doc, mode := a.session.Peek(), a.doc.Peek(), a.mode.Peek()
+	if a.operation.Peek() != idle || sess == nil || doc == nil {
 		return
 	}
-	if err := a.validateCounts(); err != "" {
-		a.log(err)
+	if reason := validateCounts(mode, a.counts.Peek()); reason != "" {
+		a.log(reason)
 		return
 	}
-	s := calculation.Selection{Victim: slices.Clone(a.pick[0].order), FEXT: slices.Clone(a.pick[1].order), NEXT: slices.Clone(a.pick[2].order)}
-	differential := a.mode == diff
+	sel := calculation.Selection{Victim: slices.Clone(a.pick[0].order), FEXT: slices.Clone(a.pick[1].order), NEXT: slices.Clone(a.pick[2].order)}
+	differential := mode == diff
 	if differential {
-		s.Mode = calculation.Differential
+		sel.Mode = calculation.Differential
 	}
-	a.log(fmt.Sprintf("%s  Victim: %s　FEXT: %s　NEXT: %s", a.mode, pairList(s.Victim, differential), pairList(s.FEXT, differential), pairList(s.NEXT, differential)))
-	a.busy = true
-	a.status = "正在计算"
-	gen, sess, n, threads := a.generation, a.session, len(a.doc.Names), a.threads
+	a.log(fmt.Sprintf("%s  Victim: %s　FEXT: %s　NEXT: %s", mode, pairList(sel.Victim, differential), pairList(sel.FEXT, differential), pairList(sel.NEXT, differential)))
+	a.operation.Set(sending)
+	a.status.Set("正在准备并发送计算命令")
+	gen, n, threads := a.generation, len(doc.Names), int(a.threads.Peek())
 	go func() {
-		curves, err := calculation.Build(s, n, threads)
+		curves, err := calculation.Build(sel, n, threads)
 		if err == nil {
-			err = sess.Calculate(curves, func(line string) { a.postWait(a.life, gen, func() { a.log(line) }) })
+			err = sess.Calculate(curves)
 		}
 		a.post(gen, func() {
-			a.busy = false
+			a.operation.Set(idle)
 			if err != nil {
-				a.status = "计算未完成"
+				a.status.Set("计算命令未成功发送")
 				a.log(err.Error())
 			} else {
-				a.status = "计算完成"
-				a.log("PSFEXT、PSNEXT、PSXT 已完成本次调用，请在 Cadence 中查看曲线。")
+				names := make([]string, len(curves))
+				for i, curve := range curves {
+					names[i] = curve.Name
+				}
+				a.status.Set("计算命令已发送")
+				a.log(strings.Join(names, "、") + " 命令已发送，执行状态未确认。请在原 Cadence 窗口查看曲线。")
 			}
-			if a.session == nil {
-				a.status = "Cadence 已断开"
+			if a.session.Peek() == nil {
+				a.status.Set("Cadence 已断开")
 			}
 		})
 	}()

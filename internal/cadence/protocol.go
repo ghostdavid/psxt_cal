@@ -66,18 +66,6 @@ func (w *wire) send(data []byte) error {
 	}
 	return nil
 }
-func (w *wire) acknowledge(id, step uint64) error {
-	data, err := json.Marshal(struct {
-		ID   uint64 `json:"id"`
-		Kind string `json:"kind"`
-		Step uint64 `json:"step"`
-	}{ID: id, Kind: "ack", Step: step})
-	if err != nil {
-		return err
-	}
-	return w.send(data)
-}
-
 func (w *wire) next() (event, error) {
 	var e event
 	head, err := readN(w, 4)

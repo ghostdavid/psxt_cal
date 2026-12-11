@@ -33,10 +33,13 @@ type request struct {
 	Curves []calculation.Curve `json:"curves,omitempty"`
 }
 
+var ErrCalculationUnavailable = errors.New("Cadence 计算通道未就绪（需要 sigrity.yield_to_ui）")
+
 type Session struct {
 	w       *wire
 	mu      sync.Mutex
 	seq     uint64
+	loaded  bool
 	ctx     context.Context
 	cancel  context.CancelFunc
 	events  chan event
@@ -160,31 +163,42 @@ func (s *Session) readLoop() {
 	}
 }
 
-func (s *Session) Load(path string, n int, log func(string)) error {
-	return s.do(request{Op: "load", Path: path, Ports: n}, log)
-}
-func (s *Session) Calculate(curves []calculation.Curve, log func(string)) error {
-	return s.do(request{Op: "calculate", Curves: curves}, log)
-}
-
-func (s *Session) do(r request, log func(string)) error {
+func (s *Session) send(r *request) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ctx.Err(); err != nil {
+	if s.ctx.Err() != nil {
 		return errors.New("Cadence 会话已断开，请重新加载文件")
 	}
+	if r.Op == "load" && s.seq != 0 {
+		return errors.New("当前会话已经发送过加载任务")
+	}
+	if r.Op == "calculate" && !s.loaded {
+		return errors.New("请先加载 S 参数")
+	}
 	r.ID = s.seq + 1
-	b, e := json.Marshal(r)
-	if e != nil {
-		return e
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
 	}
 	if len(b) > maxRequest {
 		return errors.New("任务超过 16 MiB，未发送")
 	}
-	s.seq = r.ID
-	if e = s.w.send(b); e != nil {
+	if err := s.w.send(b); err != nil {
 		s.Close()
-		return fmt.Errorf("发送中断，任务最终状态未知：%w", e)
+		return fmt.Errorf("发送中断，Cadence 是否收到完整命令未知：%w", err)
+	}
+	s.seq = r.ID
+	return nil
+}
+
+func (s *Session) Calculate(curves []calculation.Curve) error {
+	return s.send(&request{Op: "calculate", Curves: curves})
+}
+
+func (s *Session) Load(path string, n int, log func(string)) error {
+	r := &request{Op: "load", Path: path, Ports: n}
+	if err := s.send(r); err != nil {
+		return err
 	}
 	const interval = 30 * time.Second
 	timer := time.NewTimer(interval)
@@ -228,34 +242,29 @@ func (s *Session) do(r request, log func(string)) error {
 				if err := s.ctx.Err(); err != nil {
 					return err
 				}
-				if r.Op == "calculate" {
-					if err := s.w.acknowledge(r.ID, currentStep); err != nil {
-						s.Close()
-						return fmt.Errorf("确认 Cadence 调用失败，任务最终状态未知：%w", err)
-					}
-				}
 			case "returned":
 				if current == "" || ev.Step != currentStep || !strings.HasPrefix(ev.Text, current+" -> ") {
 					return outOfOrder()
 				}
 				current, waiting = "", "Cadence 后续回报"
 				log("调用返回：" + ev.Text)
-			case "absent":
-				if ev.Step != currentStep || current != "curvedb.delete_curves "+ev.Text {
-					return outOfOrder()
-				}
-				current, waiting = "", "Cadence 后续回报"
-				log("无需删除：Cadence 报告未找到同名曲线 " + ev.Text)
 			case "error":
 				if ev.Step != currentStep {
 					return outOfOrder()
 				}
 				return fmt.Errorf("Cadence 执行错误：%s；已执行的步骤不会回滚", ev.Text)
-			case "done":
-				if !received || current != "" || ev.Step != currentStep || (r.Op == "load" && currentStep != 5) {
+			case "done", "loaded_only":
+				if !received || current != "" || ev.Step != currentStep || currentStep != 5 {
 					return outOfOrder()
 				}
+				if ev.Kind == "loaded_only" {
+					return fmt.Errorf("%w: %s", ErrCalculationUnavailable, ev.Text)
+				}
 				log("已收到 Cadence 任务完成回报")
+				s.mu.Lock()
+				s.loaded = true
+				s.mu.Unlock()
+
 				return nil
 			default:
 				return outOfOrder()

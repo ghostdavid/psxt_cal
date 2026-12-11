@@ -26,6 +26,9 @@ type Curve struct {
 }
 
 func (s Selection) Validate(n int) error {
+	if n < 1 {
+		return errors.New("端口数必须大于 0")
+	}
 	if s.Mode != Single && s.Mode != Differential {
 		return errors.New("未知计算模式")
 	}
@@ -36,6 +39,7 @@ func (s Selection) Validate(n int) error {
 	if len(s.Victim) != want {
 		return fmt.Errorf("Victim 需勾选 %d 个端口", want)
 	}
+	owners := make(map[int]string, len(s.Victim)+len(s.FEXT)+len(s.NEXT))
 	for _, group := range []struct {
 		name  string
 		ports []int
@@ -49,7 +53,14 @@ func (s Selection) Validate(n int) error {
 				return fmt.Errorf("%s 端口 %d 重复或超出 1–%d 范围", group.name, p, n)
 			}
 			seen[p] = true
+			if owner, ok := owners[p]; ok {
+				return fmt.Errorf("端口 %d 不能同时选择为 %s 和 %s", p, owner, group.name)
+			}
+			owners[p] = group.name
 		}
+	}
+	if len(s.FEXT)+len(s.NEXT) == 0 {
+		return errors.New("FEXT 和 NEXT 至少选择一列端口")
 	}
 	return nil
 }
@@ -91,5 +102,15 @@ func Build(s Selection, n, threads int) ([]Curve, error) {
 		return x
 	}
 	at := len(f) / step
-	return []Curve{{"PSFEXT", makePS(terms[:at])}, {"PSNEXT", makePS(terms[at:])}, {"PSXT", "Sqrt(real(PSNEXT)^2+imag(PSNEXT)^2+real(PSFEXT)^2+imag(PSFEXT)^2)"}}, nil
+	curves := make([]Curve, 0, 3)
+	if len(f) > 0 {
+		curves = append(curves, Curve{"PSFEXT", makePS(terms[:at])})
+	}
+	if len(near) > 0 {
+		curves = append(curves, Curve{"PSNEXT", makePS(terms[at:])})
+	}
+	if len(f) > 0 && len(near) > 0 {
+		curves = append(curves, Curve{"PSXT", "Sqrt(real(PSNEXT)^2+imag(PSNEXT)^2+real(PSFEXT)^2+imag(PSFEXT)^2)"})
+	}
+	return curves, nil
 }

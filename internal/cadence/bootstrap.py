@@ -36,7 +36,7 @@ def _psxt_connect():
         module = types.ModuleType('_psxt_' + nonce.hex())
         sys.modules[module.__name__] = module
         exec(compile(source.decode('ascii'), '<psxt-worker>', 'exec'), module.__dict__)
-        module.attach(sock, key, nonce, _psxt_read)
+        module.attach(sock, key, nonce, _psxt_read, globals().get('sigrity'))
     except BaseException:
         sock.close()
         raise
