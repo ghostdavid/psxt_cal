@@ -40,10 +40,8 @@ func parseMark(text string) marker {
 	return marker{active: true, hz: hz}
 }
 
-const chartSettingsWidth = 196
-
 func (a *App) chartSettings(zoom *ui.Signal[plotZoom]) {
-	ui.Column().Style(s.Width(chartSettingsWidth), s.NoShrink(true), s.Height(s.Fill), s.Padding(10), s.Gap(10), s.Background(theme.Surface)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(s.Fill), s.Padding(10), s.Gap(10), s.Background(theme.Surface)).Children(func() {
 		ui.Text("功能设置").Style(s.FontWeight(s.Bold), s.TextColor(theme.Accent))
 		autoHideScrollbars(ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8), s.PaddingRight(10))).Children(func() {
 			divider := func() { ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(theme.Border)) }

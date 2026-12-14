@@ -65,17 +65,7 @@ func (a *App) view() {
 			}).Tooltip(a.validation).OnClick(a.calculate)
 			ui.Text(a.selectionInfo).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.SingleLine(true), s.TextColor(theme.TextMuted)).Tooltip(a.selectionInfo)
 		})
-		ui.SplitVertical(a.split, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
-				a.portTable()
-				ui.Show(func() bool { return a.backend.Get() == localMode && a.doc.Get() != nil }, func() {
-					zoom := ui.NewSignal(plotZoom{span: 1})
-					ui.Watch(a.plot.Get, func(_, _ *calculation.Result) { zoom.Set(plotZoom{span: 1}) })
-					ui.Column().Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.Height(s.Fill), s.Background(theme.Surface)).Children(func() { a.chart(zoom) })
-					a.chartSettings(zoom)
-				})
-			})
-		}, func() { a.logView() }).Second().Limits(ui.SplitLimits{FirstMin: 330, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+		ui.SplitVertical(a.split, a.workspace, a.logView).Second().Limits(ui.SplitLimits{FirstMin: 330, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Button(func() string {
 				if a.topmost.Get() {
@@ -139,7 +129,7 @@ func (a *App) portColor(port int) s.Attr {
 	)
 }
 
-func (a *App) portTable() {
+func (a *App) workspace() {
 	c := ui.Current()
 	ui.DynamicOn(a.doc.Get, func(doc *touchstone.Document) {
 		if doc == nil {
@@ -158,12 +148,7 @@ func (a *App) portTable() {
 		}
 		tableColumns[1].Width = width + 20
 		layout := ui.NewSignalFunc(ui.TableLayout{}, ui.TableLayout.Equal)
-		size := c.Size()
-		tableWidth := func() float32 {
-			available := size.Get().Width - 28
-			if a.backend.Get() == cadenceMode {
-				return available
-			}
+		columnWidth := func() float32 {
 			widths := layout.Get().Widths
 			total := float32(2) + theme.ScrollbarStyle.TrackWidth
 			for _, col := range tableColumns {
@@ -173,74 +158,108 @@ func (a *App) portTable() {
 				}
 				total += max(w, col.MinWidth)
 			}
-			room := available - chartSettingsWidth - 16
-			return min(total, max(room-380, room*0.34))
+			return total
 		}
-		busy := func() bool { return a.operation.Get() != idle }
-		table := ui.Table(ports, func(port int) int { return port }, tableColumns, func(port, col int) {
-			switch col {
-			case 0:
-				ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true), a.portColor(port))
-			case 1:
-				name := doc.Names[port-1]
-				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), a.portColor(port)).Tooltip(func() string {
-					if a.backend.Get() == localMode && doc.ReferenceError == nil {
-						return fmt.Sprintf("%s · 文件参考阻抗 %g Ω", name, doc.Reference[port-1])
-					}
-					return name
-				})
-			default:
-				i := col - 2
-				p := &a.pick[i]
-				box := p.box(port)
-				full := func() bool { return i == 0 && !box.Get() && a.counts.Get()[0] >= victimCount(a.mode.Get()) }
-				ui.Checkbox(box, "").Label(fmt.Sprintf("端口 %d %s", port, roles[i])).Disabled(busy).Style(s.When(full, s.Opacity(0.35))).OnChange(func() {
-					if i == 0 && box.Peek() && p.rank[port] == 0 && len(p.order) >= victimCount(a.mode.Peek()) {
-						box.Set(false)
-						return
-					}
-					a.setPorts(i, []int{port}, box.Peek())
-				}).Children(func() {
-					ui.Show(func() bool { return box.Get() && a.mode.Get() == diff }, func() {
-						ui.Text(func() string { return a.portLabel(i, port) }).Style(s.SingleLine(true))
-					})
-				})
+		table := func() { a.portTable(doc, ports, selected, tableColumns, layout) }
+		ui.DynamicOn(a.backend.Get, func(mode string) {
+			if mode == localMode {
+				a.localPanes(table, columnWidth)
+			} else {
+				table()
 			}
-		}).Columns(layout).RowHeight(30).Style(s.Width(tableWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
-		menu := func(m *ui.Menu) {
-			chosen := selected.PeekKeys()
-			if len(chosen) == 0 {
-				return
-			}
-			slices.Sort(chosen)
-			for i, role := range roles {
-				n := len(chosen)
-				if i == 0 {
-					n = len(a.availableVictims(chosen))
-				}
-				m.Item(fmt.Sprintf("设为 %s（%d 个端口）", role, n)).Disabled(n == 0 || a.operation.Peek() != idle).OnClick(func() {
-					if a.doc.Peek() == doc && a.operation.Peek() == idle {
-						a.setPorts(i, chosen, true)
-					}
-				})
-			}
-		}
-		table.Rows.Element.ContextMenu(menu)
-		table.SelectMany(selected).CellMenu(func(m *ui.Menu, _, _ int) { menu(m) }).HeaderCell(func(_ ui.Element, col int) {
-			if col < 2 {
-				return
-			}
-			i := col - 2
-			state := a.pick[i].header
-			label := "全选或取消全选 " + roles[i]
-			ui.CheckboxState(state, "").Label(label).Tooltip(label).Disabled(busy).OnChange(func() {
-				a.setPorts(i, ports, state.Peek() == ui.CheckOn)
-			})
 		})
-		table.Rows.SelectionColor(s.Hex("#d3eaf6"))
-		autoHideScrollbars(table.Rows.Element)
-		table.Rows.Dividers(s.Rule{Width: 1, Color: theme.Border})
 	})
+}
+
+func (a *App) localPanes(table func(), columnWidth func() float32) {
+	const settingsDefault, settingsMin, portsMin, chartMin = 196, 172, 144, 300
+	size := ui.Current().Size()
+	ports := ui.NewSignal(float32(0))
+	settings := ui.NewSignal(float32(settingsDefault))
+	zoom := ui.NewSignal(plotZoom{span: 1})
+	ui.Watch(a.plot.Get, func(_, _ *calculation.Result) { zoom.Set(plotZoom{span: 1}) })
+	ui.Split(settings, func() {
+		left := ui.Split(ports, table, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Surface)).Children(func() { a.chart(zoom) })
+		}).Limits(ui.SplitLimits{FirstMin: portsMin, SecondMin: chartMin})
+		left.Style(s.Width(s.Fill), s.Height(s.Fill))
+		ui.Watch(func() float32 {
+			room := size.Get().Width - 28 - settingsDefault - 2
+			return max(portsMin, min(columnWidth(), max(room-380, room*0.34)))
+		}, func(width, previous float32) {
+			left.Reset(width)
+			if ports.Peek() == previous {
+				ports.Set(width)
+			}
+		})
+	}, func() { a.chartSettings(zoom) }).Second().Limits(ui.SplitLimits{FirstMin: portsMin + chartMin + 1, SecondMin: settingsMin}).Reset(settingsDefault).Style(s.Width(s.Fill), s.Height(s.Fill))
+}
+
+func (a *App) portTable(doc *touchstone.Document, ports []int, selected *ui.Set[int], tableColumns []ui.TableColumn, layout *ui.Signal[ui.TableLayout]) {
+	busy := func() bool { return a.operation.Get() != idle }
+	table := ui.Table(ports, func(port int) int { return port }, tableColumns, func(port, col int) {
+		switch col {
+		case 0:
+			ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true), a.portColor(port))
+		case 1:
+			name := doc.Names[port-1]
+			ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), a.portColor(port)).Tooltip(func() string {
+				if a.backend.Get() == localMode && doc.ReferenceError == nil {
+					return fmt.Sprintf("%s · 文件参考阻抗 %g Ω", name, doc.Reference[port-1])
+				}
+				return name
+			})
+		default:
+			i := col - 2
+			p := &a.pick[i]
+			box := p.box(port)
+			full := func() bool { return i == 0 && !box.Get() && a.counts.Get()[0] >= victimCount(a.mode.Get()) }
+			ui.Checkbox(box, "").Label(fmt.Sprintf("端口 %d %s", port, roles[i])).Disabled(busy).Style(s.When(full, s.Opacity(0.35))).OnChange(func() {
+				if i == 0 && box.Peek() && p.rank[port] == 0 && len(p.order) >= victimCount(a.mode.Peek()) {
+					box.Set(false)
+					return
+				}
+				a.setPorts(i, []int{port}, box.Peek())
+			}).Children(func() {
+				ui.Show(func() bool { return box.Get() && a.mode.Get() == diff }, func() {
+					ui.Text(func() string { return a.portLabel(i, port) }).Style(s.SingleLine(true))
+				})
+			})
+		}
+	}).Columns(layout).RowHeight(30).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
+	menu := func(m *ui.Menu) {
+		chosen := selected.PeekKeys()
+		if len(chosen) == 0 {
+			return
+		}
+		slices.Sort(chosen)
+		for i, role := range roles {
+			n := len(chosen)
+			if i == 0 {
+				n = len(a.availableVictims(chosen))
+			}
+			m.Item(fmt.Sprintf("设为 %s（%d 个端口）", role, n)).Disabled(n == 0 || a.operation.Peek() != idle).OnClick(func() {
+				if a.doc.Peek() == doc && a.operation.Peek() == idle {
+					a.setPorts(i, chosen, true)
+				}
+			})
+		}
+	}
+	table.Rows.Element.ContextMenu(menu)
+	table.SelectMany(selected).CellMenu(func(m *ui.Menu, _, _ int) { menu(m) }).HeaderCell(func(_ ui.Element, col int) {
+		if col < 2 {
+			return
+		}
+		i := col - 2
+		state := a.pick[i].header
+		label := "全选或取消全选 " + roles[i]
+		ui.CheckboxState(state, "").Label(label).Tooltip(label).Disabled(busy).OnChange(func() {
+			a.setPorts(i, ports, state.Peek() == ui.CheckOn)
+		})
+	})
+	table.Rows.SelectionColor(s.Hex("#d3eaf6"))
+	autoHideScrollbars(table.Rows.Element)
+	table.Rows.Dividers(s.Rule{Width: 1, Color: theme.Border})
 }
 
 func defaultLogHeight(c *ui.Context) float32 {

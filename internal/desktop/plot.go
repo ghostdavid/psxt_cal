@@ -17,8 +17,10 @@ type plotZoom struct{ left, top, span float64 }
 func plotArea(r ui.Rect) ui.Rect {
 	const left, right, top, bottom = 64, 40, 36, 44
 	w, h := r.W-left-right, r.H-top-bottom
-	scale := max(0, min(w/16, h/9))
-	return ui.Rect{X: r.X + left + (w-16*scale)/2, Y: r.Y + top + (h-9*scale)/2, W: 16 * scale, H: 9 * scale}
+	const aspectW, aspectH = 16, 10
+	scale := max(0, min(w/aspectW, h/aspectH))
+	pw, ph := aspectW*scale, aspectH*scale
+	return ui.Rect{X: r.X + left + (w-pw)/2, Y: r.Y + top + (h-ph)/2, W: pw, H: ph}
 }
 
 func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom]) {
