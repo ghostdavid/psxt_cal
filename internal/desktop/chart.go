@@ -66,7 +66,7 @@ func (a *App) chartSettings(zoom *ui.Signal[plotZoom]) {
 			}
 			slider("曲线粗细", "%.1f", a.curveWidth, 0.5, 5, 0.1, 1.7)
 			slider("图表字号", "%.0f", a.chartFont, 9, 18, 1, defaultChartFont)
-			ui.Button("恢复自适应").Style(s.Width(s.Fill)).Disabled(func() bool { return a.plot.Get() == nil }).OnClick(func() { zoom.Set(plotZoom{span: 1}) })
+			ui.Button("图表自适应缩放").Style(s.Width(s.Fill)).Disabled(func() bool { return a.plot.Get() == nil }).OnClick(func() { zoom.Set(plotZoom{span: 1}) })
 			ui.Text("滚轮缩放 · 中键拖动平移").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
 		})
 	})
