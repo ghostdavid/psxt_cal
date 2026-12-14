@@ -20,7 +20,7 @@ func ValidExe(path string) error {
 			return nil
 		}
 	}
-	return errors.New("未找到 Cadence 执行程序，请在「设置」选择支持 -py 和 curvedb 的 Cadence EXE")
+	return errors.New("未找到 Cadence 执行程序，请在「全局设置」选择支持 -py 和 curvedb 的 Cadence EXE")
 }
 
 func DefaultExe() string {

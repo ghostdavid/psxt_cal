@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Public, [switch]$Plain)
+param([switch]$Public, [switch]$Clean)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $go = Get-Command go -ErrorAction SilentlyContinue
@@ -9,8 +9,8 @@ if (-not $go) {
 }
 $config = Get-Content -Raw -LiteralPath mygo.json | ConvertFrom-Json
 $label = "$($config.name)-v$($config.version)"
-if ($Plain) { $label += '-plain' }
-$env:GOFLAGS = '-mod=readonly -p=4 -trimpath -buildvcs=false'
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$env:GOFLAGS = '-mod=readonly -trimpath "-ldflags=-s -w" -buildvcs=false'
 Remove-Item Env:MYGO_LDFLAGS,Env:MYGO_INSPECTOR -ErrorAction SilentlyContinue
 if ($Public) {
     $root = Join-Path $PSScriptRoot 'dist'
@@ -33,48 +33,28 @@ try {
     $tmp = Join-Path $stage 'tmp'
     $null = New-Item -ItemType Directory -Path $tmp
     $env:TMP = $tmp; $env:TEMP = $tmp
-    if (-not $Public) {
-        $env:GOCACHE = Join-Path $stage 'go-cache'
-        $env:GOCACHEPROG = ''
+    $env:GOCACHE = Join-Path $work 'go-cache'
+    $env:GOCACHEPROG = ''
+    Write-Host "[1/3] Go cache: $env:GOCACHE"
+    if ($Clean) {
+        & go clean -cache
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot clear project build cache.' }
     }
-    $buildArgs = @('build', '-platform', 'windows/amd64', '-skip-installer', '-o', $stage)
-    if ($Plain) {
-        & go tool mygo @buildArgs
-    } else {
-        # MyGo imports its internal packages; give only the staged CLI a matching module prefix.
-        $src = & go list -f '{{.Dir}}' github.com/egoist/mygo/cmd/mygo
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot locate MyGo CLI.' }
-        $cli = Join-Path $stage 'mygo'
-        Copy-Item -LiteralPath $src -Destination $cli -Recurse -Force
-        $mod = Join-Path $stage 'cli.mod'
-        Copy-Item go.mod $mod
-        Copy-Item go.sum (Join-Path $stage 'cli.sum')
-        & go mod edit '-module=github.com/egoist/mygo/psxtbuild' $mod
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare MyGo CLI module.' }
-
-        $proc = Join-Path $cli 'proc.go'
-        $code = [IO.File]::ReadAllText($proc)
-        $before = 'cmd := goCommandContext(ctx, c.root, env, args...)'
-        $after = 'cmd := goCommandContext(ctx, c.root, env, append([]string{"tool", "garble"}, args...)...)'
-        if ($code.Split($before, [StringSplitOptions]::None).Length -ne 2) {
-            throw 'MyGo build entry changed; review Garble integration.'
-        }
-        (Get-Item -LiteralPath $proc).IsReadOnly = $false
-        [IO.File]::WriteAllText($proc, $code.Replace($before, $after))
-        $env:GOGARBLE = 'psxt_cal'
-        $env:GARBLE_CACHE = Join-Path $stage 'garble-cache'
-        Write-Host "Garble: $env:GOGARBLE (MyGo production build)"
-        & go run "-modfile=$mod" $cli @buildArgs
-    }
+    Write-Host "[2/3] Building $label for Windows x64"
+    $compile = [Diagnostics.Stopwatch]::StartNew()
+    & go tool mygo build -platform windows/amd64 -skip-installer -o $stage
     if ($LASTEXITCODE -ne 0) { throw 'MyGo build failed.' }
+    Write-Host ('[3/3] Checking package after {0:N2}s of compilation' -f $compile.Elapsed.TotalSeconds)
     $pkg = Join-Path $stage 'windows-amd64'
     $binary = "$($config.name).exe"
+    $exe = Join-Path $pkg $binary
+    if (-not [IO.File]::Exists($exe)) { throw "Missing MyGo output: $exe" }
+    if ((Get-Item -LiteralPath $exe).Length -eq 0) { throw "Empty MyGo output: $exe" }
     $entries = @(Get-ChildItem -LiteralPath $pkg -Force)
-    if (-not [IO.File]::Exists((Join-Path $pkg $binary)) -or
-        @($entries | Where-Object { $_.PSIsContainer -or $_.Name -notin @($binary,'.mygo-files') }).Count) { throw 'Unexpected MyGo package contents; do not discard potential runtime dependencies.' }
+    if (@($entries | Where-Object { $_.PSIsContainer -or $_.Name -notin @($binary,'.mygo-files') }).Count) { throw 'Unexpected MyGo package contents; do not discard potential runtime dependencies.' }
     $delivery = Join-Path $stage 'delivery'
     $null = New-Item -ItemType Directory -Path $delivery
-    [IO.File]::Move((Join-Path $pkg $binary),(Join-Path $delivery "$label.exe"))
+    [IO.File]::Move($exe,(Join-Path $delivery "$label.exe"))
     $null = New-Item -ItemType Directory -Path $root -Force
     $old = Join-Path $stage 'previous'
     if (Test-Path -LiteralPath $dest) {
@@ -90,4 +70,5 @@ try {
 } finally {
     if ((Test-Path -LiteralPath (Join-Path $stage 'previous')) -and -not (Test-Path -LiteralPath $dest)) { Write-Warning "Previous build retained in $stage" }
     elseif (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    Write-Host ('Total elapsed: {0:N2}s' -f $timer.Elapsed.TotalSeconds)
 }

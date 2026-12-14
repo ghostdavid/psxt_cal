@@ -1,34 +1,19 @@
 package calculation
 
-import "math"
+// 本地计算公式（单位：dB）。只需修改引号内的公式，保存后重新构建。
+const (
+	PSFEXT = "10*log10(psum(pow(10,FEXT_dB/10)))"
+	PSNEXT = "10*log10(psum(pow(10,NEXT_dB/10)))"
+	PSXT   = "10*log10(psum(pow(10,FEXT_dB/10)) + psum(pow(10,NEXT_dB/10)))"
+)
 
-// 软件自计算绘制：每个频点分别对 FEXT、NEXT 各组攻击端口求 P = Σ|Cᵢ|²。
-// 两组先在线性功率域相加，再换算为 dB；零功率对应 −∞ dB。
-func localCurvesDB(fext, next []complex128, mode Mode) [3]float64 {
-	far := powerSum(fext, mode)
-	near := powerSum(next, mode)
+// FEXT_dB、NEXT_dB：同一频点下，各路远端、近端串扰的 dB 值。
+// pow(10,x/10)：把一路的 x dB 转成线性功率。psum：对该组所有路求和。
+// 10*log10(P)：把合计功率 P 换回 dB。
 
-	psfext := 10 * math.Log10(far)
-	psnext := 10 * math.Log10(near)
-	psxt := 10 * math.Log10(far+near)
-	return [3]float64{psfext, psnext, psxt}
-}
-
-// S[受害端口, 攻击端口]。单端每路一个复数，差分每路按 ++、+−、−+、−− 排列。
-func powerSum(values []complex128, mode Mode) float64 {
-	var sum float64
-	for len(values) > 0 {
-		var coupling complex128
-		if mode == Differential {
-			sPP, sPN, sNP, sNN := values[0], values[1], values[2], values[3]
-			coupling = 0.5 * (sPP - sPN - sNP + sNN)
-			values = values[4:]
-		} else {
-			coupling = values[0]
-			values = values[1:]
-		}
-		re, im := real(coupling), imag(coupling)
-		sum += re*re + im*im
-	}
-	return sum
-}
+// 每路串扰 = 20*log10(|耦合量|)。p 表示正端，n 表示负端。
+// S 的第一个下标是受害端，第二个是攻击端，例如 Spn = S[受害+, 攻击−]。
+const (
+	单端耦合 = "S"
+	差分耦合 = "0.5*(Spp - Spn - Snp + Snn)"
+)

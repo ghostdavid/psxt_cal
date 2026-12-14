@@ -93,14 +93,25 @@ func (a *App) appearanceSettings() {
 
 func (a *App) showSettings() {
 	var w *mygo.Window
-	mode := ui.NewSignal(a.backend.Peek())
-	w = a.newWindow(mygo.WindowOptions{Title: "设置", Parent: a.win, Modal: true, SkipTaskbar: true, Width: 840, Height: 620, MinWidth: 610, MinHeight: 320}, theme, func() {
+	const localOption = localMode + "（推荐）"
+	initial := a.backend.Peek()
+	if initial == localMode {
+		initial = localOption
+	}
+	selection := ui.NewSignal(initial)
+	w = a.newWindow(mygo.WindowOptions{Title: "全局设置", Parent: a.win, Modal: true, SkipTaskbar: true, Width: 840, Height: 620, MinWidth: 610, MinHeight: 320}, theme, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() { w.Close() })
+		mode := ui.NewMemo(func() string {
+			if selection.Get() == localOption {
+				return localMode
+			}
+			return cadenceMode
+		})
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16), s.Gap(12)).Children(func() {
 			autoHideScrollbars(ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(12))).Children(func() {
 				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("工作模式").Style(s.FontWeight(s.Bold))
-					ui.Select(mode, []string{localMode, cadenceMode}).Style(s.Width(210)).Label("工作模式").OnChange(func() {
+					ui.Select(selection, []string{localOption, cadenceMode}).Style(s.Width(210)).Label("工作模式").OnChange(func() {
 						if mode.Peek() == cadenceMode {
 							a.detectCadence()
 						}
@@ -165,15 +176,7 @@ func (a *App) showSettings() {
 					ui.Text("执行程序和入口目录在下次加载 S 参数时生效。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
 					ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
 						inactive := func() bool { return a.backend.Get() != cadenceMode }
-						ui.Button(func() string {
-							if a.cadenceTopmost.Get() {
-								return "窗口置顶"
-							}
-							return "未置顶"
-						}).Selected(a.cadenceTopmost).Disabled(inactive).Tooltip("切换主窗口和调试窗口置顶").OnClick(func() {
-							a.cadenceTopmost.Set(!a.cadenceTopmost.Peek())
-							a.applyTopmost()
-						})
+						ui.Switch(a.cadenceTopmost, "窗口置顶").Disabled(inactive).Tooltip("切换主窗口和调试窗口置顶").OnChange(a.applyTopmost)
 						ui.Switch(a.debugEnabled, "调试模式").Disabled(inactive).OnChange(a.toggleDebug)
 					})
 					ui.Text("打开独立命令窗，显示实际传给 Cadence 的业务 API 调用。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))

@@ -40,6 +40,10 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 	if err := s.Validate(len(d.Names)); err != nil {
 		return nil, err
 	}
+	plan, err := compileCurves(s.Mode)
+	if err != nil {
+		return nil, err
+	}
 	step := len(s.Victim)
 	var entries [][2]int
 	for _, ports := range [][]int{s.FEXT, s.NEXT} {
@@ -61,12 +65,13 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 	var wg sync.WaitGroup
 	for k := range workers {
 		wg.Go(func() {
+			sums := make([]float64, len(plan.terms))
 			for i := k; i < len(samples); i += workers {
 				if ctx.Err() != nil {
 					return
 				}
 				row := samples[i]
-				db := localCurvesDB(row.Values[:split], row.Values[split:], s.Mode)
+				db := plan.evaluate(row.Values[:split], row.Values[split:], sums)
 				result.Points[i] = Point{Hz: row.Hz, DB: db}
 			}
 		})

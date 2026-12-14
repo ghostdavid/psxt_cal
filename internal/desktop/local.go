@@ -14,7 +14,7 @@ import (
 	"psxt_cal/internal/touchstone"
 )
 
-const localMode, cadenceMode = "软件自计算绘制", "调用 Cadence 软件"
+const localMode, cadenceMode = "自计算绘制", "调用 Cadence 软件"
 
 func threadLimit() float64 { return float64(runtime.NumCPU()) }
 

@@ -40,6 +40,8 @@ func parseMark(text string) marker {
 	return marker{active: true, hz: hz}
 }
 
+const defaultChartFont = 13.0
+
 func (a *App) chartSettings(zoom *ui.Signal[plotZoom]) {
 	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Height(s.Fill), s.Padding(10), s.Gap(10), s.Background(theme.Surface)).Children(func() {
 		ui.Text("功能设置").Style(s.FontWeight(s.Bold), s.TextColor(theme.Accent))
@@ -53,13 +55,17 @@ func (a *App) chartSettings(zoom *ui.Signal[plotZoom]) {
 				ui.Button("清除").OnClick(func() { a.mark.Set("") })
 			})
 			divider()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text("曲线粗细").Style(s.FontWeight(s.Semibold))
-				ui.Textf("%.1f", a.curveWidth).Style(s.Grow(1))
-				ui.Button("默认").OnClick(func() { a.curveWidth.Set(1.7) })
-			})
-			ui.StepSlider(a.curveWidth, 0.5, 5, 0.1).Style(s.Width(s.Fill)).Label("曲线粗细")
-			divider()
+			slider := func(label, format string, value *ui.Signal[float64], lo, hi, step, def float64) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(label).Style(s.FontWeight(s.Semibold))
+					ui.Textf(format, value).Style(s.Grow(1))
+					ui.Button("默认").OnClick(func() { value.Set(def) })
+				})
+				ui.StepSlider(value, lo, hi, step).Style(s.Width(s.Fill)).Label(label)
+				divider()
+			}
+			slider("曲线粗细", "%.1f", a.curveWidth, 0.5, 5, 0.1, 1.7)
+			slider("图表字号", "%.0f", a.chartFont, 9, 18, 1, defaultChartFont)
 			ui.Button("恢复自适应").Style(s.Width(s.Fill)).Disabled(func() bool { return a.plot.Get() == nil }).OnClick(func() { zoom.Set(plotZoom{span: 1}) })
 			ui.Text("滚轮缩放 · 中键拖动平移").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
 		})
@@ -80,9 +86,10 @@ func (a *App) chart(zoom *ui.Signal[plotZoom]) {
 			}).Style(s.Padding(16), s.TextColor(theme.TextMuted))
 			return
 		}
+		c := ui.Current()
 		mark := ui.NewMemo(func() marker { return parseMark(a.mark.Get()) })
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(6), s.Padding(10), s.Background(theme.Surface)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true), s.Align(s.Center), s.FontSize(a.chartFont)).Children(func() {
 				for i, name := range curveNames {
 					if result.Available[i] {
 						ui.Checkbox(a.visible[i], name).Style(s.TextColor(curveColors[i]), s.FontWeight(s.Semibold))
@@ -91,19 +98,22 @@ func (a *App) chart(zoom *ui.Signal[plotZoom]) {
 					}
 				}
 			})
-			scale := ui.NewMemo(func() plotScale {
+			base := ui.NewMemo(func() plotScale {
 				var shown [3]bool
 				for i, on := range a.visible {
 					shown[i] = result.Available[i] && on.Get()
 				}
-				return newPlotScale(result.Points, shown, zoom.Get())
+				return newPlotScale(result.Points, shown)
 			})
+			scale := ui.NewMemo(func() plotScale { return base.Get().zoomed(zoom.Get()) })
+			metrics := ui.NewMemo(func() plotMetrics { return measurePlot(c, float32(a.chartFont.Get()), base.Get()) })
 			canvas := ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("串扰功率和曲线").Draw(func(p *ui.Painter, r ui.Rect) {
-				drawPlot(p, r, result, scale.Peek(), mark.Peek(), float32(a.curveWidth.Peek()))
+				drawPlot(p, r, result, scale.Peek(), metrics.Peek(), mark.Peek(), float32(a.curveWidth.Peek()))
 			})
-			bindPlotNavigation(canvas, zoom, scale, a.mark)
+			bindPlotNavigation(canvas, zoom, scale, metrics, a.mark)
 			ui.Effect(func() {
 				scale.Get()
+				metrics.Get()
 				a.curveWidth.Get()
 				mark.Get()
 				canvas.Repaint()
@@ -147,7 +157,7 @@ func (a *App) chart(zoom *ui.Signal[plotZoom]) {
 	})
 }
 
-func newPlotScale(points []calculation.Point, shown [3]bool, z plotZoom) plotScale {
+func newPlotScale(points []calculation.Point, shown [3]bool) plotScale {
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, pt := range points {
 		for i, v := range pt.DB {
@@ -168,22 +178,14 @@ func newPlotScale(points []calculation.Point, shown [3]bool, z plotZoom) plotSca
 			end = 1e9
 		}
 	}
-	if z.span < 1 || z.left != 0 || z.top != 0 {
-		start, end = start+z.left*(end-start), start+(z.left+z.span)*(end-start)
-		low, high = high-(z.top+z.span)*(high-low), high-z.top*(high-low)
-	}
 	return plotScale{shown: shown, start: start, end: end, low: low, high: high}
 }
 
-func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotScale, m marker, stroke float32) {
+func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotScale, metrics plotMetrics, m marker, stroke float32) {
 	points := result.Points
-	area := plotArea(r)
+	area := metrics.area(r)
 	if area.Empty() {
 		return
-	}
-	label := func(text string, x, y, align float32) {
-		layout := p.ShapeText(text, s.FontSize(12), 0)
-		p.Text(layout, x-align*layout.Width, y-layout.Height/2, theme.Text)
 	}
 	shown := scale.shown
 	start, end, low, high := scale.start, scale.end, scale.low, scale.high
@@ -192,40 +194,18 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotSc
 		if shown == [3]bool{} {
 			msg = "请勾选要显示的曲线"
 		}
-		label(msg, r.X+r.W/2, r.Y+r.H/2, 0.5)
+		layout := p.ShapeText(msg, s.FontSize(metrics.size), r.W)
+		p.Text(layout, r.Center().X-layout.Width/2, r.Center().Y-layout.Height/2, theme.Text)
 		return
 	}
 	if start >= end {
 		return
 	}
-	left, right, top, bottom := area.X, area.X+area.W, area.Y, area.Y+area.H
+	top, bottom := area.Y, area.Y+area.H
 	x := func(hz float64) float32 { return scale.x(area, hz) }
-	y := func(db float64) float32 { return bottom - float32((db-low)/(high-low))*(bottom-top) }
-	grid, axis := s.Hex("#dae5e8"), theme.Text
-	nx, ny := max(1, min(10, int((right-left)/95))), max(1, min(10, int((bottom-top)/42)))
-	for k := 0; k <= nx; k++ {
-		hz := start + (end-start)*float64(k)/float64(nx)
-		color := grid
-		if k == 0 || k == nx {
-			color = axis
-		}
-		p.Line(x(hz), top, x(hz), bottom, 1, color)
-		p.Line(x(hz), bottom-4, x(hz), bottom, 1, axis)
-		label(strconv.FormatFloat(hz/1e9, 'g', 7, 64), x(hz), bottom+12, 0.5)
-	}
-	digits := min(4, max(1, int(math.Ceil(-math.Log10((high-low)/float64(ny))))+1))
-	for k := 0; k <= ny; k++ {
-		db := low + (high-low)*float64(k)/float64(ny)
-		color := grid
-		if k == 0 || k == ny {
-			color = axis
-		}
-		p.Line(left, y(db), right, y(db), 1, color)
-		p.Line(left, y(db), left+4, y(db), 1, axis)
-		label(strconv.FormatFloat(db, 'f', digits, 64), left-6, y(db), 1)
-	}
-	label("dB", r.X+1, top-19, 0)
-	label("频率 (GHz)", (left+right)/2, bottom+32, 0.5)
+	y := func(db float64) float32 { return scale.y(area, db) }
+	metrics.drawAxes(p, area, scale)
+	peakStyle := s.Of(s.FontSize(metrics.size), s.FontWeight(s.Bold))
 	markX, showMark := scale.markX(area, m)
 	if showMark {
 		for yy := top; yy < bottom; yy += 10 {
@@ -292,6 +272,6 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotSc
 		}
 	})
 	if annotate {
-		drawPeaks(p, &labels, peaks, area, r)
+		drawPeaks(p, &labels, peaks, area, r, peakStyle)
 	}
 }

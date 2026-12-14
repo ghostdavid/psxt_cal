@@ -66,7 +66,7 @@ func (a *App) view() {
 		ui.SplitVertical(a.split, a.workspace, a.logView).Second().Limits(ui.SplitLimits{FirstMin: 330, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 			stopping := func() bool { return a.operation.Get() != idle }
-			ui.Button("设置").Disabled(stopping).OnClick(a.showSettings)
+			ui.Button("全局设置").Disabled(stopping).OnClick(a.showSettings)
 			ui.Button(a.credit).Tooltip("关于").Disabled(stopping).OnClick(func() { a.showAbout(a.win) })
 		})
 	})

@@ -96,37 +96,38 @@ type cadenceLaunch struct {
 }
 
 type App struct {
-	win                                 *mygo.Window
-	life                                context.Context
-	stop, detach                        context.CancelFunc
-	generation                          uint64
-	confirming, closing                 bool
-	pendingPicker                       *string
-	credit                              string
-	icon                                *ui.Bitmap
-	exe, entryDir, path, mode, status   *ui.Signal[string]
-	operation                           *ui.Signal[operation]
-	doc                                 *ui.Signal[*touchstone.Document]
-	session                             *ui.Signal[*cadence.Session]
-	pick                                [3]checks
-	counts                              *ui.Signal[[3]int]
-	split                               *ui.Signal[float32]
-	lines                               *ui.Signal[[]logLine]
-	logWidth                            *ui.Signal[float64]
-	debugCommands                       *ui.TextBuffer
-	debugEnabled, cadenceTopmost        *ui.Signal[bool]
-	debugWindow                         *mygo.Window
-	launch                              *cadenceLaunch
-	about                               *ui.Signal[string]
-	nextLogID                           uint64
-	backend                             *ui.Signal[string]
-	readers, workers                    *ui.Signal[float64]
-	plot                                *ui.Signal[*calculation.Result]
-	fontScale, transparency, curveWidth *ui.Signal[float64]
-	localBusy                           *ui.Signal[bool]
-	cancelLocal                         func()
-	ohms, mark                          *ui.Signal[string]
-	visible                             [3]*ui.Signal[bool]
+	win                               *mygo.Window
+	life                              context.Context
+	stop, detach                      context.CancelFunc
+	generation                        uint64
+	confirming, closing               bool
+	pendingPicker                     *string
+	credit                            string
+	icon                              *ui.Bitmap
+	exe, entryDir, path, mode, status *ui.Signal[string]
+	operation                         *ui.Signal[operation]
+	doc                               *ui.Signal[*touchstone.Document]
+	session                           *ui.Signal[*cadence.Session]
+	pick                              [3]checks
+	counts                            *ui.Signal[[3]int]
+	split                             *ui.Signal[float32]
+	lines                             *ui.Signal[[]logLine]
+	logWidth                          *ui.Signal[float64]
+	debugCommands                     *ui.TextBuffer
+	debugEnabled, cadenceTopmost      *ui.Signal[bool]
+	debugWindow                       *mygo.Window
+	launch                            *cadenceLaunch
+	about                             *ui.Signal[string]
+	nextLogID                         uint64
+	backend                           *ui.Signal[string]
+	readers, workers                  *ui.Signal[float64]
+	plot                              *ui.Signal[*calculation.Result]
+	fontScale, transparency           *ui.Signal[float64]
+	chartFont, curveWidth             *ui.Signal[float64]
+	localBusy                         *ui.Signal[bool]
+	cancelLocal                       func()
+	ohms, mark                        *ui.Signal[string]
+	visible                           [3]*ui.Signal[bool]
 }
 
 func Run(credit, licenses string, icon []byte) error {
@@ -137,7 +138,8 @@ func Run(credit, licenses string, icon []byte) error {
 		backend: ui.NewSignal(localMode), readers: ui.NewSignal(threadLimit()), workers: ui.NewSignal(threadLimit()),
 		ohms: ui.NewSignal(""),
 		plot: ui.NewSignal[*calculation.Result](nil), localBusy: ui.NewSignal(false), mark: ui.NewSignal(""),
-		fontScale: ui.NewSignal(100.0), transparency: ui.NewSignal(0.0), curveWidth: ui.NewSignal(1.7),
+		fontScale: ui.NewSignal(100.0), transparency: ui.NewSignal(0.0),
+		chartFont: ui.NewSignal(defaultChartFont), curveWidth: ui.NewSignal(1.7),
 		visible: [3]*ui.Signal[bool]{ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true)},
 		exe:     ui.NewSignal(""), entryDir: ui.NewSignal(""), path: ui.NewSignal(""),
 		mode: ui.NewSignal(single), status: ui.NewSignal("等待加载 S 参数"), operation: ui.NewSignal(idle),

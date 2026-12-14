@@ -15,8 +15,37 @@ import (
 
 type plotZoom struct{ left, top, span float64 }
 
-func plotArea(r ui.Rect) ui.Rect {
-	const left, right, top, bottom = 64, 40, 36, 44
+const (
+	xTitle  = "频率（GHz）"
+	yTitle  = "串扰（dB）"
+	axisGap = 4
+)
+
+type plotMetrics struct {
+	size, tickHeight, titleHeight, peakHeight float32
+	xWidth, yWidth                            float32
+}
+
+func measurePlot(c *ui.Context, size float32, scale plotScale) plotMetrics {
+	style := s.FontSize(size)
+	title := s.Of(style, s.FontWeight(s.Semibold))
+	width := func(lo, hi float64) float32 {
+		margin := (hi - lo) * 0.2
+		a := c.ShapeText(tickText(math.Floor(lo-margin)), style, 0)
+		b := c.ShapeText(tickText(math.Ceil(hi+margin)), style, 0)
+		return max(a.Width, b.Width)
+	}
+	return plotMetrics{
+		size: size, tickHeight: c.ShapeText("0", style, 0).Height,
+		titleHeight: max(c.ShapeText(xTitle, title, 0).Height, c.ShapeText(yTitle, title, 0).Height),
+		peakHeight:  c.ShapeText("-0.000", s.Of(style, s.FontWeight(s.Bold)), 0).Height,
+		xWidth:      width(scale.start/1e9, scale.end/1e9), yWidth: width(scale.low, scale.high),
+	}
+}
+
+func (m plotMetrics) area(r ui.Rect) ui.Rect {
+	left, right := max(m.yWidth+m.titleHeight+3*axisGap, m.xWidth/2+axisGap), m.xWidth/2+axisGap
+	top, bottom := m.peakHeight+18, m.tickHeight+m.titleHeight+3*axisGap
 	w, h := r.W-left-right, r.H-top-bottom
 	const aspectW, aspectH = 16, 10
 	scale := max(0, min(w/aspectW, h/aspectH))
@@ -24,13 +53,82 @@ func plotArea(r ui.Rect) ui.Rect {
 	return ui.Rect{X: r.X + left + (w-pw)/2, Y: r.Y + top + (h-ph)/2, W: pw, H: ph}
 }
 
+func tickText(value float64) string {
+	if value == 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(value, 'f', 0, 64)
+}
+
+func axisTicks(lo, hi float64, pixels, spacing float32) []float64 {
+	intervals := max(1, min(10, int(pixels/spacing)))
+	step := 5 * max(1, math.Ceil((hi-lo)/(5*float64(intervals))))
+	first := math.Ceil(lo/step) * step
+	var ticks []float64
+	for i := 0; i <= intervals; i++ {
+		v := first + float64(i)*step
+		if v > hi {
+			break
+		}
+		ticks = append(ticks, v)
+	}
+	return ticks
+}
+
+func (m plotMetrics) drawAxes(p *ui.Painter, area ui.Rect, scale plotScale) {
+	left, right, top, bottom := area.X, area.X+area.W, area.Y, area.Y+area.H
+	grid, axis := s.Hex("#dae5e8"), theme.Text
+	style := s.FontSize(m.size)
+	title := s.Of(style, s.FontWeight(s.Semibold))
+	xTicks := axisTicks(scale.start/1e9, scale.end/1e9, area.W, max(m.size*4, m.xWidth+12))
+	yTicks := axisTicks(scale.low, scale.high, area.H, m.tickHeight*2)
+	var xHeight, yWidth float32
+	for _, ghz := range xTicks {
+		x := scale.x(area, ghz*1e9)
+		p.Line(x, top, x, bottom, 1, grid)
+		p.Line(x, bottom-4, x, bottom, 1, axis)
+		label := p.ShapeText(tickText(ghz), style, 0)
+		p.Text(label, x-label.Width/2, bottom+axisGap, axis)
+		xHeight = max(xHeight, label.Height+axisGap)
+	}
+	for _, db := range yTicks {
+		y := scale.y(area, db)
+		p.Line(left, y, right, y, 1, grid)
+		p.Line(left, y, left+4, y, 1, axis)
+		label := p.ShapeText(tickText(db), style, 0)
+		p.Text(label, left-axisGap-label.Width, y-label.Height/2, axis)
+		yWidth = max(yWidth, label.Width+axisGap)
+	}
+	p.Border(area, axis, 1, 0)
+	xLabel := p.ShapeText(xTitle, title, 0)
+	p.Text(xLabel, area.Center().X-xLabel.Width/2, bottom+xHeight+axisGap, axis)
+	yLabel := p.ShapeText(yTitle, title, 0)
+	cx, cy := left-yWidth-axisGap-yLabel.Height/2, area.Center().Y
+	p.Transform(ui.Rotation(-90).Around(cx, cy), func() {
+		p.Text(yLabel, cx-yLabel.Width/2, cy-yLabel.Height/2, axis)
+	})
+}
+
 type plotScale struct {
 	shown                 [3]bool
 	start, end, low, high float64
 }
 
+func (p plotScale) zoomed(z plotZoom) plotScale {
+	if z.span < 1 || z.left != 0 || z.top != 0 {
+		w, h := p.end-p.start, p.high-p.low
+		p.start, p.end = p.start+z.left*w, p.start+(z.left+z.span)*w
+		p.low, p.high = p.high-(z.top+z.span)*h, p.high-z.top*h
+	}
+	return p
+}
+
 func (p plotScale) x(r ui.Rect, hz float64) float32 {
 	return r.X + float32((hz-p.start)/(p.end-p.start))*r.W
+}
+
+func (p plotScale) y(r ui.Rect, db float64) float32 {
+	return r.Y + float32((p.high-db)/(p.high-p.low))*r.H
 }
 
 func (p plotScale) markX(r ui.Rect, m marker) (float32, bool) {
@@ -60,10 +158,10 @@ func (p plotScale) markText(r ui.Rect, x float32) string {
 	return rounded
 }
 
-func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom], scale *ui.Memo[plotScale], mark *ui.Signal[string]) {
+func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom], scale *ui.Memo[plotScale], metrics *ui.Memo[plotMetrics], mark *ui.Signal[string]) {
 	area := func() ui.Rect {
 		bounds := canvas.Bounds()
-		return plotArea(ui.Rect{W: bounds.W, H: bounds.H})
+		return metrics.Peek().area(ui.Rect{W: bounds.W, H: bounds.H})
 	}
 	hitMark := func(x, y float32) (float32, bool) {
 		r := area()
@@ -234,11 +332,8 @@ func placePeaks(labels *[3]peakLabel, area, canvas ui.Rect) {
 	for _, i := range fallback {
 		width += labels[i].box.W + 4
 	}
-	start := canvas.X + 26
+	start := canvas.X
 	end := canvas.X + canvas.W
-	if width > end-start {
-		start = canvas.X
-	}
 	for _, i := range fallback {
 		l := &labels[i]
 		l.box.X = max(start, min(l.at.X-l.box.W/2, end-width))
@@ -283,7 +378,7 @@ func drawLeader(p *ui.Painter, l peakLabel, color s.Color) {
 	p.FillPath(&head, color)
 }
 
-func drawPeaks(p *ui.Painter, labels *[3]peakLabel, peaks [3]calculation.Point, area, canvas ui.Rect) {
+func drawPeaks(p *ui.Painter, labels *[3]peakLabel, peaks [3]calculation.Point, area, canvas ui.Rect, peakStyle s.Attr) {
 	placePeaks(labels, area, canvas)
 	for i, l := range labels {
 		if !l.box.Empty() {
@@ -303,5 +398,3 @@ func drawPeaks(p *ui.Painter, labels *[3]peakLabel, peaks [3]calculation.Point, 
 		p.Text(layout, center.X-layout.Width/2, center.Y-layout.Height/2, color)
 	}
 }
-
-var peakStyle = s.Of(s.FontSize(12), s.FontWeight(s.Bold))
