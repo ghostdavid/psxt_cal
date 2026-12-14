@@ -96,11 +96,11 @@ func Build(s Selection, n int) ([]Curve, error) {
 		if len(parts) == 0 {
 			return fmt.Sprintf("0*real(S1[%d,%d])", v[0], v[0])
 		}
-		x := "Sqrt(" + strings.Join(parts, "+") + ")"
+		prefix := "Sqrt("
 		if step == 2 {
-			x += "/2"
+			prefix = "0.5*Sqrt("
 		}
-		return x
+		return prefix + strings.Join(parts, "+") + ")"
 	}
 	at := len(f) / step
 	curves := make([]Curve, 0, 3)
