@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	s "github.com/egoist/mygo/style"
@@ -23,17 +24,19 @@ var theme = func() *ui.Theme {
 	return &t
 }()
 
-var columns = []ui.TableColumn{{Title: "序号", Width: 72, MinWidth: 56, Align: s.Center}, {Title: "端口注释名", MinWidth: 128}, {Title: "Victim", Width: 98, MinWidth: 76, Align: s.Center}, {Title: "FEXT", Width: 98, MinWidth: 74, Align: s.Center}, {Title: "NEXT", Width: 98, MinWidth: 74, Align: s.Center}}
+var columns = []ui.TableColumn{{Title: "序号", Width: 72, MinWidth: 56, Align: s.Center}, {Title: "端口注释名", MinWidth: 128, Align: s.End}, {Title: "Victim", Width: 98, MinWidth: 76, Align: s.Center}, {Title: "FEXT", Width: 98, MinWidth: 74, Align: s.Center}, {Title: "NEXT", Width: 98, MinWidth: 74, Align: s.Center}}
 
 func (a *App) view() {
 	c := ui.Current()
 	c.SetTheme(theme)
+	logHeight := defaultLogHeight(c)
+	a.split = ui.NewSignal(logHeight)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return a.operation.Get() == loading }, func() {
 				ui.Button("停止等待").Tooltip("断开本次会话，保留 Cadence 窗口；已开始的调用可能继续执行").OnClick(a.stopWaiting)
 			}, func() {
-				ui.Button("加载 S 参数").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
+				ui.Button("加载 S 参数").Tooltip("重新加载会先关闭本工具打开的旧 Cadence 窗口").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
 			})
 			ui.TextInput(a.path).Placeholder("尚未选择 .sNp 文件").ReadOnly(true).Style(s.Grow(1), s.MinWidth(0)).Label("S 参数文件路径").Tooltip(a.path)
 		})
@@ -51,8 +54,14 @@ func (a *App) view() {
 			}).Tooltip(a.validation).OnClick(a.calculate)
 			ui.Text(a.selectionInfo).Style(s.FontSize(12), s.SingleLine(true), s.TextColor(theme.TextMuted))
 		})
-		ui.SplitVerticalPercent(a.split, func() { a.portTable() }, func() { a.logView() }).Limits(ui.SplitLimits{FirstMin: 80, SecondMin: 68}).Reset(75).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+		ui.SplitVertical(a.split, func() { a.portTable() }, func() { a.logView() }).Second().Limits(ui.SplitLimits{FirstMin: 80, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Button(func() string {
+				if a.topmost.Get() {
+					return "窗口置顶"
+				}
+				return "未置顶"
+			}).Selected(a.topmost).Tooltip("切换窗口置顶").OnClick(a.toggleTopmost)
 			ui.Box().Style(s.Grow(1))
 			ui.Button("设置").OnClick(a.showSettings)
 			ui.Button(a.credit).Tooltip("关于").OnClick(func() { a.showAbout(a.win) })
@@ -95,6 +104,7 @@ func (a *App) portLabel(i, port int) string {
 }
 
 func (a *App) portTable() {
+	c := ui.Current()
 	ui.DynamicOn(a.doc.Get, func(doc *touchstone.Document) {
 		if doc == nil {
 			ui.Text("加载 S 参数后显示端口列表").Style(s.Padding(12), s.TextColor(theme.TextMuted))
@@ -104,14 +114,20 @@ func (a *App) portTable() {
 		for i := range rows {
 			rows[i] = i
 		}
-		ui.Table(rows, func(row int) int { return row }, columns, func(row, col int) {
+		tableColumns := slices.Clone(columns)
+		width := c.ShapeText(columns[1].Title, s.FontWeight(s.Semibold), 0).Width
+		for _, name := range doc.Names {
+			width = max(width, c.ShapeText(name, s.SingleLine(true), 0).Width)
+		}
+		tableColumns[1].Width = width + 20
+		table := ui.Table(rows, func(row int) int { return row }, tableColumns, func(row, col int) {
 			port := row + 1
 			switch col {
 			case 0:
 				ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true))
 			case 1:
 				name := doc.Names[row]
-				ui.Text(name).Style(s.SingleLine(true)).Tooltip(name)
+				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true)).Tooltip(name)
 			default:
 				i := col - 2
 				p := &a.pick[i]
@@ -124,15 +140,24 @@ func (a *App) portTable() {
 					})
 				})
 			}
-		}).RowHeight(30).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).KeepScrollbars(true).Label("端口选择列表")
+		}).RowHeight(30).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
+		autoHideScrollbars(table.Rows.Element)
+		table.Rows.Dividers(s.Rule{Width: 1, Color: theme.Border})
 	})
+}
+
+func defaultLogHeight(c *ui.Context) float32 {
+	titleHeight := c.ShapeText("状态和日志", s.Of(s.FontSize(12), s.FontWeight(s.Bold)), 0).Height
+	lineHeight := c.ShapeText("状态", s.FontSize(13), 0).Height + 2
+	return 16 + titleHeight + 4 + 3*lineHeight + theme.ScrollbarStyle.TrackWidth
 }
 
 func (a *App) logView() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#080c10")), s.Padding(8), s.Gap(4)).Children(func() {
 		ui.Text(func() string { return "状态和日志  ·  " + a.status.Get() }).Style(s.FontWeight(s.Bold), s.FontSize(12), s.TextColor(s.Hex("#95c9d1")))
-		ui.List(a.lines, func(line logLine) uint64 { return line.id }, func(line logLine, _ ui.ListRow) {
+		log := ui.List(a.lines, func(line logLine) uint64 { return line.id }, func(line logLine, _ ui.ListRow) {
 			ui.Text(line.text).Style(s.NoWrap(true), s.Padding(1, 3), s.FontSize(13), s.TextColor(s.Hex("#e7eff2")))
-		}).FollowEnd().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, theme.ScrollbarStyle.TrackWidth, theme.ScrollbarStyle.TrackWidth, 0)).RowWidth(a.logWidth).KeepScrollbars(true).Label("状态日志")
+		}).FollowEnd().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, theme.ScrollbarStyle.TrackWidth, theme.ScrollbarStyle.TrackWidth, 0)).RowWidth(a.logWidth).Label("状态日志")
+		autoHideScrollbars(log.Element)
 	})
 }

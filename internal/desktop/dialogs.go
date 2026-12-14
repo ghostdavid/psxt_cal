@@ -14,6 +14,41 @@ func message(w *mygo.Window, title, detail string) {
 	_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageInfo, Title: title, Message: title, Detail: detail, Buttons: []string{"确定"}})
 }
 
+func (a *App) showDebug() {
+	if a.debugWindow != nil {
+		a.debugWindow.Focus()
+		return
+	}
+	var w *mygo.Window
+	w = mygo.NewWindow(mygo.WindowOptions{Title: "调试模式 · Cadence 命令", Parent: a.win, SkipTaskbar: true, AlwaysOnTop: a.topmost.Peek(), BackgroundColor: "#080c10", Width: 900, Height: 460, MinWidth: 400, MinHeight: 220, Content: ui.View(func() {
+		ui.Current().SetTheme(ui.DarkTheme())
+		ui.Shortcut(0, ui.KeyEscape, func() { w.Close() })
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Gap(6), s.Background(s.Hex("#080c10"))).Children(func() {
+			text := ui.TextAreaBuffer(a.debugCommands).ReadOnly(true)
+			autoHideScrollbars(text.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Font("Consolas"), s.FontSize(14), s.NoWrap(true), s.Background(s.Hex("#080c10")), s.TextColor(s.Hex("#e7eff2")))).Label("已发送的 Cadence 命令")
+			follow := func() {
+				end := a.debugCommands.Len()
+				text.SetTextSelection(end, end)
+			}
+			follow()
+			ui.Watch(a.debugCommands.Edits, func(_, _ uint64) {
+				if start, end := text.TextSelection(); start == end {
+					follow()
+				}
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button("清空").OnClick(func() { a.debugCommands.Set("") })
+				ui.Button("关闭").OnClick(func() { w.Close() })
+			})
+		})
+	})})
+	a.debugWindow = w
+	w.OnClosed(func() {
+		a.debugWindow = nil
+		a.debugEnabled.Set(false)
+	})
+}
+
 func (a *App) showSettings() {
 	var w *mygo.Window
 	fallback, _ := cadence.DefaultEntryDir()
@@ -22,7 +57,7 @@ func (a *App) showSettings() {
 		c.SetTheme(theme)
 		ui.Shortcut(0, ui.KeyEscape, func() { w.Close() })
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(12)).Children(func() {
+			autoHideScrollbars(ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(12))).Children(func() {
 				ui.Text("Cadence").Style(s.FontWeight(s.Bold))
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Button("选择 Cadence 执行程序").OnClick(func() {
@@ -77,18 +112,12 @@ func (a *App) showSettings() {
 					ui.Button("恢复默认目录").Disabled(func() bool { return a.entryDir.Get() == "" }).OnClick(func() { a.entryDir.Set("") })
 				})
 				ui.Text("执行程序和入口目录在下次加载 S 参数时生效。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
-				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text("线程数")
-					ui.NumberInput(a.threads, 1, float64(a.maxThreads), 1).Label("本地公式生成线程数").Style(s.Width(100))
-					ui.Textf("自动：%d　最大：%d", a.autoThreads, a.maxThreads).Style(s.TextColor(theme.TextMuted))
-					ui.Button("恢复自动").Disabled(func() bool { return int(a.threads.Get()) == a.autoThreads }).OnClick(func() { a.threads.Set(float64(a.autoThreads)) })
-				})
-				ui.Text("线程数用于本地公式生成；向 Cadence 提交的命令始终串行。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
+				ui.Switch(a.debugEnabled, "调试模式").OnChange(a.toggleDebug)
+				ui.Text("打开独立命令窗，显示实际传给 Cadence 的业务 API 调用。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
 				ui.Text("所有设置仅在本次启动有效").Style(s.TextColor(theme.TextMuted))
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
 				ui.Button("关闭").OnClick(func() { w.Close() })
-				ui.Button(a.credit).Tooltip("关于").OnClick(func() { a.showAbout(w) })
 			})
 		})
 	})})
@@ -104,7 +133,7 @@ func (a *App) showAbout(parent *mygo.Window) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
 			text := ui.TextArea(a.about).ReadOnly(true)
 			text.SetTextSelection(0, 0)
-			text.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).KeepScrollbars(true).Label("许可证和第三方调用声明")
+			autoHideScrollbars(text.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Label("许可证和第三方调用声明")
 			ui.Button("关闭").Style(s.AlignSelf(s.End)).AutoFocus().OnClick(closeWin)
 		})
 	})})

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ const (
 	idle operation = iota
 	loading
 	sending
+	replacing
 )
 
 type checks struct {
@@ -68,6 +68,11 @@ type logLine struct {
 	text string
 }
 
+type cadenceLaunch struct {
+	ready   chan struct{}
+	session *cadence.Session // published by closing ready, including after a failed connection
+}
+
 type App struct {
 	win                               *mygo.Window
 	life                              context.Context
@@ -75,9 +80,7 @@ type App struct {
 	generation                        uint64
 	closing                           bool
 	credit, licenses                  string
-	autoThreads, maxThreads           int
 	exe, entryDir, path, mode, status *ui.Signal[string]
-	threads                           *ui.Signal[float64]
 	operation                         *ui.Signal[operation]
 	doc                               *ui.Signal[*touchstone.Document]
 	session                           *ui.Signal[*cadence.Session]
@@ -86,6 +89,10 @@ type App struct {
 	split                             *ui.Signal[float32]
 	lines                             *ui.Signal[[]logLine]
 	logWidth                          *ui.Signal[float64]
+	debugCommands                     *ui.TextBuffer
+	debugEnabled, topmost             *ui.Signal[bool]
+	debugWindow                       *mygo.Window
+	launch                            *cadenceLaunch
 	about                             *ui.Signal[string]
 	nextLogID                         uint64
 }
@@ -93,21 +100,18 @@ type App struct {
 func Run(credit, licenses string, icon []byte) error {
 	life, stop := context.WithCancel(context.Background())
 	defer stop()
-	maximum := runtime.NumCPU()
-	auto := max(1, min(maximum, runtime.GOMAXPROCS(0)))
 	a := &App{
 		life: life, stop: stop, credit: cmp.Or(credit, "关于"), licenses: licenses,
-		autoThreads: auto, maxThreads: maximum, threads: ui.NewSignal(float64(auto)),
 		exe: ui.NewSignal(cadence.DefaultExe()), entryDir: ui.NewSignal(""), path: ui.NewSignal(""),
 		mode: ui.NewSignal(single), status: ui.NewSignal("等待加载 S 参数"), operation: ui.NewSignal(idle),
 		doc: ui.NewSignal[*touchstone.Document](nil), session: ui.NewSignal[*cadence.Session](nil),
-		counts: ui.NewSignal([3]int{}), split: ui.NewSignal(float32(75)),
-		lines: ui.NewSignalFunc([]logLine(nil), nil), logWidth: ui.NewSignal(0.0),
+		counts: ui.NewSignal([3]int{}),
+		lines:  ui.NewSignalFunc([]logLine(nil), nil), logWidth: ui.NewSignal(0.0), debugCommands: ui.NewTextBuffer(""), debugEnabled: ui.NewSignal(false), topmost: ui.NewSignal(true),
 		about: ui.NewSignal("软件版本：v" + mygo.App.Version() + "\n以下是许可证和第三方调用声明\n\n" + "加载 S 参数、选择矩阵和计算 PSFEXT、PSNEXT、PSXT 曲线时，调用本机安装的 Cadence Sigrity 及其 curvedb 接口。Cadence 不随本工具分发，需要用户自行安装并具备有效许可证。端口注释识别与表达式准备在本地完成。\n\n" + licenses),
 	}
 	a.log("就绪。请选择一个 .sNp 文件。")
 	mygo.App.WhenReady(func() {
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(a.view), Width: 990, Height: 730, MinWidth: 690, MinHeight: 475})
+		a.win = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(a.view), Width: 990, Height: 946, MinWidth: 690, MinHeight: 540, AlwaysOnTop: true})
 		if len(icon) != 0 {
 			_ = a.win.SetIcon(icon)
 		}
@@ -121,6 +125,7 @@ func Run(credit, licenses string, icon []byte) error {
 			}
 			a.closing = true
 			a.stop()
+			mygo.App.Exit(0)
 		})
 	})
 	return mygo.App.Run()
@@ -182,6 +187,65 @@ func (a *App) choose() {
 	if path := a.path.Peek(); path != "" {
 		dir = filepath.Dir(path)
 	}
+	previous := a.launch
+	if previous == nil {
+		a.chooseFile(dir)
+		return
+	}
+	gen := a.generation
+	a.operation.Set(replacing)
+	a.status.Set("正在关闭旧 Cadence")
+	go func() {
+		select {
+		case <-a.life.Done():
+			return
+		case <-previous.ready:
+		}
+		old := previous.session
+		if old == nil {
+			a.post(gen, func() {
+				a.operation.Set(idle)
+				a.launch = nil
+				a.status.Set("等待加载 S 参数")
+				a.chooseFile(dir)
+			})
+			return
+		}
+		var err error
+		if old != nil {
+			a.post(gen, func() { a.log(fmt.Sprintf("正在关闭旧 Cadence（PID %d）", old.PID())) })
+			err = old.StopCadence(a.life)
+		}
+		a.post(gen, func() {
+			a.operation.Set(idle)
+			if err != nil {
+				a.status.Set("关闭旧 Cadence 失败")
+				if old != nil {
+					a.log(fmt.Sprintf("PID %d：%v。请关闭旧窗口后重试加载。", old.PID(), err))
+				} else {
+					a.log("旧 Cadence 进程尚未建立连接，无法完成关闭。请重试加载。")
+				}
+				return
+			}
+			a.generation++
+			if a.detach != nil {
+				a.detach()
+				a.detach = nil
+			}
+			a.launch = nil
+			a.session.Set(nil)
+			a.reset(nil)
+			a.path.Set("")
+			a.status.Set("等待加载 S 参数")
+			if old != nil {
+				a.log(fmt.Sprintf("已确认旧 Cadence 退出（PID %d）。", old.PID()))
+			}
+			a.chooseFile(dir)
+		})
+	}()
+}
+
+func (a *App) chooseFile(dir string) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "加载 S 参数", DefaultPath: dir, Filters: []mygo.FileFilter{{Name: "Touchstone S 参数 (*.sNp)", Extensions: []string{"s*p"}}, {Name: "所有文件", Extensions: []string{"*"}}}})
 	if err != nil {
 		a.log("文件选择失败：" + err.Error())
@@ -189,6 +253,40 @@ func (a *App) choose() {
 	}
 	if len(paths) == 1 {
 		a.load(paths[0])
+	}
+}
+
+func (a *App) recordCommands(text string) {
+	if a.closing || text == "" {
+		return
+	}
+	end := a.debugCommands.Len()
+	if end > 0 {
+		text = "\n\n" + text
+	}
+	a.debugCommands.Replace(end, end, text+"\n")
+	if a.debugCommands.Len() > 1_000_000 {
+		cut := a.debugCommands.Slice(0, a.debugCommands.Len()-800_000)
+		if boundary := strings.Index(cut, "\n\n"); boundary >= 0 {
+			a.debugCommands.Replace(0, boundary+2, "")
+		}
+	}
+}
+
+func (a *App) toggleTopmost() {
+	top := !a.topmost.Peek()
+	a.topmost.Set(top)
+	a.win.SetAlwaysOnTop(top)
+	if a.debugWindow != nil {
+		a.debugWindow.SetAlwaysOnTop(top)
+	}
+}
+
+func (a *App) toggleDebug() {
+	if a.debugEnabled.Peek() {
+		a.showDebug()
+	} else if a.debugWindow != nil {
+		a.debugWindow.Close()
 	}
 }
 
@@ -208,12 +306,8 @@ func (a *App) stopWaiting() {
 func (a *App) load(path string) {
 	a.generation++
 	gen := a.generation
-	if a.detach != nil {
-		a.detach()
-		if a.session.Peek() != nil {
-			a.log("已断开旧会话；不关闭原 Cadence 窗口。")
-		}
-	}
+	launch := &cadenceLaunch{ready: make(chan struct{})}
+	a.launch = launch
 	ctx, cancel := context.WithCancel(a.life)
 	a.detach = cancel
 	a.session.Set(nil)
@@ -234,8 +328,12 @@ func (a *App) load(path string) {
 				a.status.Set("正在连接 Cadence")
 				a.log(fmt.Sprintf("%d 端口；%s（只读抬头，未核验全矩阵）", len(d.Names), d.Source))
 			})
-			sess, err = cadence.Open(ctx, opts, note)
+			sess, err = cadence.Open(ctx, opts, note, func(commands string) {
+				a.post(gen, func() { a.recordCommands(commands) })
+			})
 		}
+		launch.session = sess
+		close(launch.ready)
 		if err == nil {
 			err = d.Unchanged()
 			if err == nil {
@@ -367,9 +465,9 @@ func (a *App) calculate() {
 	a.log(fmt.Sprintf("%s  Victim: %s　FEXT: %s　NEXT: %s", mode, pairList(sel.Victim, differential), pairList(sel.FEXT, differential), pairList(sel.NEXT, differential)))
 	a.operation.Set(sending)
 	a.status.Set("正在准备并发送计算命令")
-	gen, n, threads := a.generation, len(doc.Names), int(a.threads.Peek())
+	gen, n := a.generation, len(doc.Names)
 	go func() {
-		curves, err := calculation.Build(sel, n, threads)
+		curves, err := calculation.Build(sel, n)
 		if err == nil {
 			err = sess.Calculate(curves)
 		}

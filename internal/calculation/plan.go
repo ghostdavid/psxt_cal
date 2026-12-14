@@ -3,6 +3,7 @@ package calculation
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -66,7 +67,7 @@ func (s Selection) Validate(n int) error {
 }
 
 // Consecutive entries form a differential pair. Workers never reorder pairs.
-func Build(s Selection, n, threads int) ([]Curve, error) {
+func Build(s Selection, n int) ([]Curve, error) {
 	if err := s.Validate(n); err != nil {
 		return nil, err
 	}
@@ -75,7 +76,7 @@ func Build(s Selection, n, threads int) ([]Curve, error) {
 	f, near := s.FEXT, s.NEXT
 	ports := append(slices.Clone(f), near...)
 	terms := make([]string, len(ports)/step)
-	workers := min(max(1, threads), len(terms))
+	workers := min(runtime.GOMAXPROCS(0), len(terms))
 	var g sync.WaitGroup
 	for k := range workers {
 		lo, hi := k*len(terms)/workers, (k+1)*len(terms)/workers
@@ -110,7 +111,7 @@ func Build(s Selection, n, threads int) ([]Curve, error) {
 		curves = append(curves, Curve{"PSNEXT", makePS(terms[at:])})
 	}
 	if len(f) > 0 && len(near) > 0 {
-		curves = append(curves, Curve{"PSXT", "Sqrt(real(PSNEXT)^2+imag(PSNEXT)^2+real(PSFEXT)^2+imag(PSFEXT)^2)"})
+		curves = append(curves, Curve{"PSXT", makePS(terms)})
 	}
 	return curves, nil
 }

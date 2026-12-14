@@ -25,32 +25,72 @@ import (
 //go:embed worker.py
 var bridge []byte
 
-type request struct {
-	ID     uint64              `json:"id"`
-	Op     string              `json:"op"`
-	Path   string              `json:"path,omitempty"`
-	Ports  int                 `json:"ports,omitempty"`
-	Curves []calculation.Curve `json:"curves,omitempty"`
-}
-
 var ErrCalculationUnavailable = errors.New("Cadence 计算通道未就绪（需要 sigrity.yield_to_ui）")
 
 type Session struct {
-	w       *wire
-	mu      sync.Mutex
-	seq     uint64
-	loaded  bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	events  chan event
-	done    chan struct{}
-	readErr error // published by closing done
+	w           *wire
+	mu          sync.Mutex
+	seq         uint64
+	loaded      bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	events      chan event
+	done        chan struct{}
+	readErr     error // published by closing done
+	process     *os.Process
+	processDone <-chan struct{}
+	trace       func(string)
+	waitErr     error // published by closing processDone
 }
 
 func (s *Session) Close()                { s.cancel() }
 func (s *Session) Done() <-chan struct{} { return s.done }
+func (s *Session) PID() int              { return s.process.Pid }
 
-func Open(ctx context.Context, o Options, log func(string)) (*Session, error) {
+func (s *Session) StopCadence(ctx context.Context) error {
+	select {
+	case <-s.processDone:
+		return s.waitErr
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	var sendErr error
+	if s.w != nil && s.ctx.Err() == nil {
+		sendErr = s.send(&request{Op: "shutdown"})
+	}
+	if sendErr == nil && s.w != nil && s.ctx.Err() == nil {
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-s.processDone:
+			return s.waitErr
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	killErr := s.process.Kill()
+	// Wait also covers a process that exited just before Kill acquired its handle.
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-s.processDone:
+		return s.waitErr
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		if killErr != nil {
+			return killErr
+		}
+		return errors.New("等待旧 Cadence 进程退出超时")
+	}
+}
+
+func Open(ctx context.Context, o Options, log func(string), trace func(string)) (opened *Session, err error) {
 	exe := strings.Trim(strings.TrimSpace(o.Exe), `"`)
 	if e := ValidExe(exe); e != nil {
 		return nil, e
@@ -80,12 +120,29 @@ func Open(ctx context.Context, o Options, log func(string)) (*Session, error) {
 	if e = cmd.Start(); e != nil {
 		return nil, e
 	}
-	pid := cmd.Process.Pid
-	log(fmt.Sprintf("已启动 Cadence GUI（PID %d），等待固定入口回连", pid))
 	exited := make(chan struct{})
+	sctx, cancel := context.WithCancel(ctx)
+	s := &Session{process: cmd.Process, processDone: exited, ctx: sctx, cancel: cancel, done: make(chan struct{}), events: make(chan event), trace: trace}
+	defer func() {
+		if err != nil {
+			// Keep ownership of the spawned GUI even when its control channel failed.
+			cancel()
+			close(s.done)
+			opened = s
+		}
+	}()
+	pid := s.PID()
+	log(fmt.Sprintf("已启动 Cadence GUI（PID %d），等待固定入口回连", pid))
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
+		if cmd.ProcessState == nil {
+			s.waitErr = fmt.Errorf("无法确认 Cadence 进程退出：%w", waitErr)
+		}
 		close(exited)
+		if s.waitErr != nil {
+			log(s.waitErr.Error())
+			return
+		}
 		log(fmt.Sprintf("Cadence 进程已退出（PID %d，退出码 %d）", pid, cmd.ProcessState.ExitCode()))
 	}()
 	due := time.Now().Add(120 * time.Second)
@@ -97,6 +154,9 @@ func Open(ctx context.Context, o Options, log func(string)) (*Session, error) {
 		}
 		select {
 		case <-exited:
+			if s.waitErr != nil {
+				return nil, s.waitErr
+			}
 			return nil, fmt.Errorf("Cadence 在入口回连前退出（退出码 %d），请核对 -py 和许可证", cmd.ProcessState.ExitCode())
 		default:
 		}
@@ -135,8 +195,7 @@ func Open(ctx context.Context, o Options, log func(string)) (*Session, error) {
 			return nil, fmt.Errorf("Cadence 会话未就绪：%s", ack.Text)
 		}
 		c.SetDeadline(time.Time{})
-		sctx, cancel := context.WithCancel(ctx)
-		s := &Session{w: w, ctx: sctx, cancel: cancel, events: make(chan event), done: make(chan struct{})}
+		s.w = w
 		context.AfterFunc(sctx, func() { c.Close() })
 		go s.readLoop()
 		log("Cadence 启动脚本已连接，准备直接加载 S 参数")
@@ -188,11 +247,18 @@ func (s *Session) send(r *request) error {
 		return fmt.Errorf("发送中断，Cadence 是否收到完整命令未知：%w", err)
 	}
 	s.seq = r.ID
+	if s.trace != nil {
+		s.trace(r.commands())
+	}
 	return nil
 }
 
 func (s *Session) Calculate(curves []calculation.Curve) error {
-	return s.send(&request{Op: "calculate", Curves: curves})
+	r, err := calculationRequest(curves)
+	if err != nil {
+		return err
+	}
+	return s.send(r)
 }
 
 func (s *Session) Load(path string, n int, log func(string)) error {

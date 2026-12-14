@@ -59,7 +59,7 @@ class Link:
             while not self.closed.is_set():
                 job = self.read_request()
                 seq += 1
-                if job['id'] != seq or job.get('op') != 'calculate' or 'kind' in job:
+                if job['id'] != seq or job.get('op') not in ('calculate', 'shutdown') or 'kind' in job:
                     raise ValueError('Invalid request sequence or type')
                 while not self.closed.is_set():
                     try:
@@ -105,21 +105,30 @@ def delete_curve(curvedb, name):
 
 def calculate(job, call):
     curves = job['curves']
-    if tuple(c['name'] for c in curves) not in (NAMES, ('PSFEXT',), ('PSNEXT',)):
-        raise ValueError('Invalid curve names or order')
-    expressions = {c['name']: c['expr'] for c in curves}
+    if tuple(c['delete'] for c in curves) != NAMES:
+        raise ValueError('Invalid curve update order')
+    selected = tuple(c['delete'] for c in curves if 'create' in c)
+    if selected not in (NAMES, ('PSFEXT',), ('PSNEXT',)):
+        raise ValueError('Invalid curve selection')
+    for update in curves:
+        if 'create' in update:
+            prop = update['create']
+            if (set(prop) != {'NewCurveName', 'CurveSet', 'Source', 'Expression'} or
+                    prop['NewCurveName'] != update['delete'] or prop['CurveSet'] != 'SZY' or
+                    prop['Source'] != 'S' or not isinstance(prop['Expression'], str) or not prop['Expression']):
+                raise ValueError('Invalid curve expression')
     import curvedb
     viewMgr = call('curvedb.get_view_manager', curvedb.get_view_manager)
     if viewMgr is None:
         raise RuntimeError('No active view manager')
-    for name in NAMES:
+    for update in curves:
+        name = update['delete']
         call('curvedb.delete_curves ' + name, delete_curve, curvedb, name)
-        if name in expressions:
-            call('viewMgr.operate_expression ' + name, viewMgr.operate_expression,
-                 {'NewCurveName': name, 'CurveSet': 'SZY', 'Source': 'S', 'Expression': expressions[name]})
+        if 'create' in update:
+            call('viewMgr.operate_expression ' + name, viewMgr.operate_expression, update['create'])
 
 
-def get_ui_pump(host):
+def get_host(host):
     if host is None:
         try:
             import sigrity as host
@@ -127,6 +136,10 @@ def get_ui_pump(host):
             if err.name != 'sigrity':
                 raise
             from SigritySuite import sigrity as host
+    return host
+
+
+def get_ui_pump(host):
     pump = getattr(host, 'yield_to_ui', None)
     if not callable(pump):
         raise RuntimeError('sigrity.yield_to_ui is unavailable')
@@ -138,8 +151,9 @@ class SessionEnded(Exception):
 
 
 class Host:
-    def __init__(self, link, yield_to_ui):
-        self.link, self.yield_to_ui = link, yield_to_ui
+    def __init__(self, link, api):
+        self.link, self.api = link, api
+        self.yield_to_ui = get_ui_pump(api)
 
     def pump_ui(self):
         try:
@@ -167,6 +181,10 @@ class Host:
             except queue.Empty:
                 continue
             try:
+                if job['op'] == 'shutdown':
+                    self.pump_ui()
+                    self.api.exit(False)
+                    return
                 calculate(job, lambda label, fn, *args: self.call(job['id'], label, fn, *args))
             except SessionEnded:
                 raise
@@ -208,7 +226,8 @@ def attach(sock, key, nonce, receive, host=None):
 
     try:
         try:
-            runner = Host(link, get_ui_pump(host))
+            api = get_host(host)
+            runner = Host(link, api)
             runner.pump_ui()
             sock.settimeout(None)
             threading.Thread(target=link.read_loop, daemon=True).start()

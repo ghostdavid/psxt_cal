@@ -18,7 +18,7 @@ if ($Public) {
     $root = Join-Path $PSScriptRoot '.local/dist'
     $work = Join-Path $PSScriptRoot '.local/build'
     $author = Join-Path $PSScriptRoot '.local/author.txt'
-    if (-not [IO.File]::Exists($author)) { throw 'Create .local/author.txt (one UTF-8 line, or blank), then run .\build.bat --local.' }
+    if (-not [IO.File]::Exists($author)) { throw "Create .local/author.txt (one UTF-8 line, or blank), then run 'pwsh -NoProfile -File .\build.ps1'." }
     $encoding = [Text.UTF8Encoding]::new($false,$true)
     try { $line = $encoding.GetString([IO.File]::ReadAllBytes($author)).TrimStart([char]0xfeff) } catch { throw 'Invalid UTF-8 in .local/author.txt.' }
     $line = [regex]::Replace($line,'(?:\r\n|\n|\r)\z','')
