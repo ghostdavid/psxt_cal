@@ -39,11 +39,7 @@ func (a *App) view() {
 	a.split = ui.NewSignal(logHeight)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return a.operation.Get() == loading }, func() {
-				ui.Button("停止等待").Tooltip("断开本次会话，暂时保留 Cadence；重新加载或退出工具时将关闭它").OnClick(a.stopWaiting)
-			}, func() {
-				ui.Button("加载 S 参数").Tooltip("重新加载会先关闭本工具打开的旧 Cadence 窗口").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
-			})
+			ui.Button("加载 S 参数").Tooltip("重新加载会先关闭本工具打开的旧 Cadence 窗口").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
 			ui.TextInput(a.path).Placeholder("尚未选择 .sNp 文件").ReadOnly(true).Style(s.Grow(1), s.MinWidth(0)).Label("S 参数文件路径").Tooltip(a.path)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -83,6 +79,7 @@ func (a *App) view() {
 			ui.Button(a.credit).Tooltip("关于").Disabled(stopping).OnClick(func() { a.showAbout(a.win) })
 		})
 	})
+	a.waitingDialog()
 }
 
 func (a *App) selectionInfo() string {

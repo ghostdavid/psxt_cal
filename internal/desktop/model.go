@@ -29,9 +29,13 @@ type operation int
 const (
 	idle operation = iota
 	loading
-	sending
+	calculating
 	replacing
 )
+
+func (op operation) waiting() bool {
+	return op == loading || op == calculating
+}
 
 type checks struct {
 	order  []int // 1-based, in the order that the user checked them
@@ -96,7 +100,8 @@ type App struct {
 	life                              context.Context
 	stop, detach                      context.CancelFunc
 	generation                        uint64
-	closing                           bool
+	confirming, closing               bool
+	pendingPicker                     *string
 	credit, licenses                  string
 	exe, entryDir, path, mode, status *ui.Signal[string]
 	operation                         *ui.Signal[operation]
@@ -203,19 +208,24 @@ func (a *App) choose() {
 
 func (a *App) closeWindow(e *mygo.CloseEvent) {
 	e.PreventDefault()
-	if a.closing {
+	if a.closing || a.confirming {
 		return
 	}
-	if op := a.operation.Peek(); op == loading || op == sending {
-		r, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent: a.win, Type: mygo.MessageQuestion, Title: "确认关闭？",
-			Message: "操作尚未结束，是否关闭本工具及其启动的 Cadence？",
-			Detail:  "当前操作可能中断，未保存的结果会丢失。",
-			Buttons: []string{"一起关闭", "继续等待"}, DefaultButton: 1, CancelButton: 1,
-		})
-		if err != nil || r.Button != 0 {
-			return
+	a.confirming = true
+	r, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent: a.win, Type: mygo.MessageQuestion, Title: "确认关闭",
+		Message: "关闭本软件会同时关闭由本软件启动的 Cadence 窗口。",
+		Detail:  "正在执行的任务会中断，未保存的结果可能丢失。确定要关闭吗？",
+		Buttons: []string{"关闭", "取消"}, DefaultButton: 1, CancelButton: 1,
+	})
+	a.confirming = false
+	picker := a.pendingPicker
+	a.pendingPicker = nil
+	if err != nil || r.Button != 0 {
+		if picker != nil {
+			a.chooseFile(*picker)
 		}
+		return
 	}
 	a.closing = true
 	if a.launch == nil {
@@ -294,6 +304,10 @@ func (a *App) stopLaunch(dir string) {
 			if old != nil {
 				a.log(fmt.Sprintf("已确认旧 Cadence 退出（PID %d）。", old.PID()))
 			}
+			if a.confirming {
+				a.pendingPicker = &dir
+				return
+			}
 			a.chooseFile(dir)
 		})
 	}()
@@ -345,7 +359,7 @@ func (a *App) toggleDebug() {
 }
 
 func (a *App) stopWaiting() {
-	if a.operation.Peek() != loading {
+	if !a.operation.Peek().waiting() {
 		return
 	}
 	a.generation++
@@ -551,8 +565,8 @@ func (a *App) calculate() {
 		sel.Mode = calculation.Differential
 	}
 	a.log(fmt.Sprintf("%s  Victim: %s　FEXT: %s　NEXT: %s", mode, pairList(sel.Victim, differential), pairList(sel.FEXT, differential), pairList(sel.NEXT, differential)))
-	a.operation.Set(sending)
-	a.status.Set("正在准备并发送计算命令")
+	a.operation.Set(calculating)
+	a.status.Set("正在计算串扰功率和")
 	gen, n := a.generation, len(doc.Names)
 	go func() {
 		curves, err := calculation.Build(sel, n)
@@ -562,15 +576,15 @@ func (a *App) calculate() {
 		a.post(gen, func() {
 			a.operation.Set(idle)
 			if err != nil {
-				a.status.Set("计算命令未成功发送")
+				a.status.Set("计算未完成")
 				a.log(err.Error())
 			} else {
 				names := make([]string, len(curves))
 				for i, curve := range curves {
 					names[i] = curve.Name
 				}
-				a.status.Set("计算命令已发送")
-				a.log(strings.Join(names, "、") + " 命令已发送，执行状态未确认。请在原 Cadence 窗口查看曲线。")
+				a.status.Set("计算完成")
+				a.log(strings.Join(names, "、") + " 计算完成，请在原 Cadence 窗口查看曲线。")
 			}
 			if a.session.Peek() == nil {
 				a.status.Set("Cadence 已断开")

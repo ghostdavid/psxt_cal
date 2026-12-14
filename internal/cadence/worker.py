@@ -173,6 +173,18 @@ class Host:
         self.pump_ui()
         return result
 
+    def run_calculation(self, job):
+        seq = job['id']
+        try:
+            calculate(job, lambda label, fn, *args: self.call(seq, label, fn, *args))
+        except SessionEnded:
+            raise
+        except Exception as err:
+            self.link.write_event(seq, 'error', type(err).__name__ + ': ' + str(err)[:2500])
+            traceback.print_exc()
+        else:
+            self.link.write_event(seq, 'done')
+
     def run(self):
         while not self.link.closed.is_set() or not self.link.jobs.empty():
             self.pump_ui()
@@ -185,11 +197,7 @@ class Host:
                     self.pump_ui()
                     self.api.exit(False)
                     return
-                calculate(job, lambda label, fn, *args: self.call(job['id'], label, fn, *args))
-            except SessionEnded:
-                raise
-            except Exception:
-                traceback.print_exc()
+                self.run_calculation(job)
             finally:
                 self.link.jobs.task_done()
 

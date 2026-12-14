@@ -14,6 +14,26 @@ func message(w *mygo.Window, title, detail string) {
 	_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageInfo, Title: title, Message: title, Detail: detail, Buttons: []string{"确定"}})
 }
 
+func (a *App) waitingDialog() {
+	ui.Show(func() bool { return a.operation.Get().waiting() }, func() {
+		open := ui.NewSignal(true)
+		ui.Watch(open.Get, func(on, _ bool) {
+			if !on && a.operation.Peek().waiting() {
+				open.Set(true)
+			}
+		})
+		ui.Dialog(open, func(panel ui.Element) {
+			panel.Label(a.status).Style(s.Width(380))
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Spinner().Label("等待 Cadence 响应").Style(s.TextColor(theme.Accent))
+				ui.Text(a.status).Style(s.FontWeight(s.Bold)).Focusable().AutoFocus()
+			})
+			ui.Text("正在等待 Cadence 软件响应，请耐心等待。")
+			ui.Button("停止等待").Style(s.AlignSelf(s.End)).Tooltip("断开本次会话，暂时保留 Cadence；重新加载或退出工具时将关闭它").OnClick(a.stopWaiting)
+		})
+	})
+}
+
 func (a *App) showDebug() {
 	if a.debugWindow != nil {
 		a.debugWindow.Focus()

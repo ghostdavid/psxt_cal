@@ -276,7 +276,22 @@ func (s *Session) Calculate(curves []calculation.Curve) error {
 	if err != nil {
 		return err
 	}
-	return s.send(r)
+	if err := s.send(r); err != nil {
+		return err
+	}
+	select {
+	case <-s.done:
+		return fmt.Errorf("会话已断开，计算结果未知，请查看 Cadence 窗口：%w", s.readErr)
+	case ev := <-s.events:
+		if ev.ID != r.ID || ev.Step != 0 || (ev.Kind != "done" && ev.Kind != "error") {
+			s.Close()
+			return errors.New("计算回报与当前任务不匹配，已断开会话")
+		}
+		if ev.Kind == "error" {
+			return fmt.Errorf("Cadence 计算错误：%s；已执行的步骤不会回滚", ev.Text)
+		}
+		return nil
+	}
 }
 
 func (s *Session) Load(path string, n int, log func(string)) error {
