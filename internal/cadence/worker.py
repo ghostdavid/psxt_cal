@@ -212,7 +212,13 @@ def attach(sock, key, nonce, receive, host=None):
     try:
         link.write_event(0, 'ready')
         job = link.read_request()
-        if job['id'] != 1 or job.get('op') != 'load' or 'kind' in job:
+        if job['id'] != 1 or 'kind' in job:
+            raise ValueError('Invalid initial request')
+        if job.get('op') == 'shutdown':
+            get_host(host).exit(False)
+            link.stop()
+            return
+        if job.get('op') != 'load':
             raise ValueError('Expected the initial load request')
         seq = job['id']
         link.write_event(seq, 'received')

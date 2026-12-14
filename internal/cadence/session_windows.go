@@ -32,6 +32,7 @@ type Session struct {
 	mu          sync.Mutex
 	seq         uint64
 	loaded      bool
+	stopping    bool
 	ctx         context.Context
 	cancel      context.CancelFunc
 	events      chan event
@@ -47,7 +48,7 @@ func (s *Session) Close()                { s.cancel() }
 func (s *Session) Done() <-chan struct{} { return s.done }
 func (s *Session) PID() int              { return s.process.Pid }
 
-func (s *Session) StopCadence(ctx context.Context) error {
+func (s *Session) StopCadence(ctx context.Context, fastExit <-chan struct{}) error {
 	select {
 	case <-s.processDone:
 		return s.waitErr
@@ -55,11 +56,14 @@ func (s *Session) StopCadence(ctx context.Context) error {
 		return ctx.Err()
 	default:
 	}
-	var sendErr error
 	if s.w != nil && s.ctx.Err() == nil {
-		sendErr = s.send(&request{Op: "shutdown"})
-	}
-	if sendErr == nil && s.w != nil && s.ctx.Err() == nil {
+		// A previous write can hold the send lock past the application's exit deadline.
+		failed := make(chan struct{})
+		go func() {
+			if s.send(&request{Op: "shutdown"}) != nil {
+				close(failed)
+			}
+		}()
 		timer := time.NewTimer(10 * time.Second)
 		defer timer.Stop()
 		select {
@@ -67,14 +71,16 @@ func (s *Session) StopCadence(ctx context.Context) error {
 			return s.waitErr
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-failed:
+		case <-fastExit:
 		case <-timer.C:
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.Close()
 	killErr := s.process.Kill()
-	// Wait also covers a process that exited just before Kill acquired its handle.
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
@@ -82,6 +88,11 @@ func (s *Session) StopCadence(ctx context.Context) error {
 		return s.waitErr
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-fastExit:
+		if errors.Is(killErr, os.ErrProcessDone) {
+			return nil
+		}
+		return killErr
 	case <-timer.C:
 		if killErr != nil {
 			return killErr
@@ -168,14 +179,15 @@ func Open(ctx context.Context, o Options, log func(string), trace func(string)) 
 		if e != nil {
 			return nil, e
 		}
+		abort := context.AfterFunc(ctx, func() { c.Close() })
 		c.SetDeadline(time.Now().Add(3 * time.Second))
 		auth, e := readN(c, 64)
 		if e != nil || !hmac.Equal(auth[32:], mac(key, []byte("client"), auth[:32])) {
+			abort()
 			c.Close()
 			continue
 		}
 		w := &wire{c, key, auth[:32]}
-		abort := context.AfterFunc(ctx, func() { c.Close() })
 		defer abort()
 		c.SetDeadline(time.Now().Add(45 * time.Second))
 		frame := binary.BigEndian.AppendUint32(nil, uint32(len(bridge)))
@@ -201,7 +213,7 @@ func Open(ctx context.Context, o Options, log func(string), trace func(string)) 
 		log("Cadence 启动脚本已连接，准备直接加载 S 参数")
 		return s, nil
 	}
-	return nil, errors.New("等待 Cadence 回连超时，请核对设置中的 EXE、-py 支持和许可证；不会关闭 Cadence")
+	return nil, errors.New("等待 Cadence 回连超时，请核对设置中的 EXE、-py 支持和许可证。重新加载或关闭主窗口时将关闭本次启动的 Cadence")
 }
 
 func (s *Session) readLoop() {
@@ -227,6 +239,12 @@ func (s *Session) send(r *request) error {
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
 		return errors.New("Cadence 会话已断开，请重新加载文件")
+	}
+	if s.stopping {
+		return errors.New("Cadence 正在关闭")
+	}
+	if r.Op == "shutdown" {
+		s.stopping = true
 	}
 	if r.Op == "load" && s.seq != 0 {
 		return errors.New("当前会话已经发送过加载任务")

@@ -24,7 +24,13 @@ var theme = func() *ui.Theme {
 	return &t
 }()
 
-var columns = []ui.TableColumn{{Title: "序号", Width: 72, MinWidth: 56, Align: s.Center}, {Title: "端口注释名", MinWidth: 128, Align: s.End}, {Title: "Victim", Width: 98, MinWidth: 76, Align: s.Center}, {Title: "FEXT", Width: 98, MinWidth: 74, Align: s.Center}, {Title: "NEXT", Width: 98, MinWidth: 74, Align: s.Center}}
+var columns = []ui.TableColumn{
+	{Title: "序号", Width: 72, MinWidth: 56, Align: s.Center},
+	{Title: "端口注释名", MinWidth: 128, Align: s.End},
+	{Title: roles[0], Width: 98, MinWidth: 94, Align: s.Center},
+	{Title: roles[1], Width: 98, MinWidth: 86, Align: s.Center},
+	{Title: roles[2], Width: 98, MinWidth: 86, Align: s.Center},
+}
 
 func (a *App) view() {
 	c := ui.Current()
@@ -34,7 +40,7 @@ func (a *App) view() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return a.operation.Get() == loading }, func() {
-				ui.Button("停止等待").Tooltip("断开本次会话，保留 Cadence 窗口；已开始的调用可能继续执行").OnClick(a.stopWaiting)
+				ui.Button("停止等待").Tooltip("断开本次会话，暂时保留 Cadence；重新加载或退出工具时将关闭它").OnClick(a.stopWaiting)
 			}, func() {
 				ui.Button("加载 S 参数").Tooltip("重新加载会先关闭本工具打开的旧 Cadence 窗口").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
 			})
@@ -62,9 +68,19 @@ func (a *App) view() {
 				}
 				return "未置顶"
 			}).Selected(a.topmost).Tooltip("切换窗口置顶").OnClick(a.toggleTopmost)
+			transparency := ui.NewSignal(0.0)
+			ui.Text("透明度")
+			ui.StepSlider(transparency, 0, 80, 1).Style(s.Width(128)).Label("主窗口透明度").Tooltip("0% 为完全不透明")
+			ui.Textf("%.0f%%", transparency).Style(s.Width(40), s.SingleLine(true))
+			ui.Watch(transparency.Get, func(value, prev float64) {
+				if value != prev {
+					a.win.SetOpacity(1 - value/100)
+				}
+			})
 			ui.Box().Style(s.Grow(1))
-			ui.Button("设置").OnClick(a.showSettings)
-			ui.Button(a.credit).Tooltip("关于").OnClick(func() { a.showAbout(a.win) })
+			stopping := func() bool { return a.operation.Get() == replacing }
+			ui.Button("设置").Disabled(stopping).OnClick(a.showSettings)
+			ui.Button(a.credit).Tooltip("关于").Disabled(stopping).OnClick(func() { a.showAbout(a.win) })
 		})
 	})
 }
@@ -103,6 +119,14 @@ func (a *App) portLabel(i, port int) string {
 	return fmt.Sprintf("%d%s", (rank+1)/2, sign)
 }
 
+func (a *App) portColor(port int) s.Attr {
+	return s.Of(
+		s.When(a.pick[0].box(port), s.TextColor(s.Hex("#1453bc"))),
+		s.When(a.pick[1].box(port), s.TextColor(s.Hex("#bd2525"))),
+		s.When(a.pick[2].box(port), s.TextColor(s.Hex("#08723c"))),
+	)
+}
+
 func (a *App) portTable() {
 	c := ui.Current()
 	ui.DynamicOn(a.doc.Get, func(doc *touchstone.Document) {
@@ -110,9 +134,10 @@ func (a *App) portTable() {
 			ui.Text("加载 S 参数后显示端口列表").Style(s.Padding(12), s.TextColor(theme.TextMuted))
 			return
 		}
-		rows := make([]int, len(doc.Names))
-		for i := range rows {
-			rows[i] = i
+		selected := ui.NewSet[int]()
+		ports := make([]int, len(doc.Names))
+		for i := range ports {
+			ports[i] = i + 1
 		}
 		tableColumns := slices.Clone(columns)
 		width := c.ShapeText(columns[1].Title, s.FontWeight(s.Semibold), 0).Width
@@ -120,27 +145,53 @@ func (a *App) portTable() {
 			width = max(width, c.ShapeText(name, s.SingleLine(true), 0).Width)
 		}
 		tableColumns[1].Width = width + 20
-		table := ui.Table(rows, func(row int) int { return row }, tableColumns, func(row, col int) {
-			port := row + 1
+		busy := func() bool { return a.operation.Get() != idle }
+		table := ui.Table(ports, func(port int) int { return port }, tableColumns, func(port, col int) {
 			switch col {
 			case 0:
-				ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true))
+				ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true), a.portColor(port))
 			case 1:
-				name := doc.Names[row]
-				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true)).Tooltip(name)
+				name := doc.Names[port-1]
+				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), a.portColor(port)).Tooltip(name)
 			default:
 				i := col - 2
 				p := &a.pick[i]
 				box := p.box(port)
 				ui.Checkbox(box, "").Label(fmt.Sprintf("端口 %d %s", port, roles[i])).Disabled(func() bool {
 					return a.operation.Get() != idle || i == 0 && !box.Get() && a.counts.Get()[0] >= victimCount(a.mode.Get())
-				}).OnChange(func() { a.setPort(i, port, box.Peek()) }).Children(func() {
+				}).OnChange(func() { a.setPorts(i, []int{port}, box.Peek()) }).Children(func() {
 					ui.Show(func() bool { return box.Get() && a.mode.Get() == diff }, func() {
 						ui.Text(func() string { return a.portLabel(i, port) }).Style(s.SingleLine(true))
 					})
 				})
 			}
 		}).RowHeight(30).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
+		table.SelectMany(selected).CellMenu(func(m *ui.Menu, _, _ int) {
+			chosen := selected.PeekKeys()
+			slices.Sort(chosen)
+			for i, role := range roles {
+				n := len(chosen)
+				if i == 0 {
+					n = len(a.availableVictims(chosen))
+				}
+				m.Item(fmt.Sprintf("设为 %s（%d 个端口）", role, n)).Disabled(n == 0 || a.operation.Peek() != idle).OnClick(func() {
+					if a.doc.Peek() == doc && a.operation.Peek() == idle {
+						a.setPorts(i, chosen, true)
+					}
+				})
+			}
+		}).HeaderCell(func(_ ui.Element, col int) {
+			if col < 2 {
+				return
+			}
+			i := col - 2
+			state := a.pick[i].header
+			label := "全选或取消全选 " + roles[i]
+			ui.CheckboxState(state, "").Label(label).Tooltip(label).Disabled(busy).OnChange(func() {
+				a.setPorts(i, ports, state.Peek() == ui.CheckOn)
+			})
+		})
+		table.Rows.SelectionColor(s.Hex("#d3eaf6"))
 		autoHideScrollbars(table.Rows.Element)
 		table.Rows.Dividers(s.Rule{Width: 1, Color: theme.Border})
 	})

@@ -34,26 +34,43 @@ const (
 )
 
 type checks struct {
-	order []int // 1-based, in the order that the user checked them
-	rank  map[int]int
-	boxes []*ui.Signal[bool]
+	order  []int // 1-based, in the order that the user checked them
+	rank   map[int]int
+	boxes  []*ui.Signal[bool]
+	header *ui.Signal[ui.CheckState]
 }
 
-func (p *checks) set(k int, on bool) {
-	rank := p.rank[k]
-	if on && rank == 0 {
-		p.order = append(p.order, k)
-		p.rank[k] = len(p.order)
-	} else if !on && rank != 0 {
-		p.order = slices.Delete(p.order, rank-1, rank)
-		delete(p.rank, k)
-		for i := rank - 1; i < len(p.order); i++ {
-			p.rank[p.order[i]] = i + 1
+func (p *checks) add(ports []int) {
+	for _, port := range ports {
+		if p.rank[port] == 0 {
+			p.order = append(p.order, port)
+			p.rank[port] = len(p.order)
+		}
+		if box := p.boxes[port-1]; box != nil {
+			box.Set(true)
 		}
 	}
-	if box := p.boxes[k-1]; box != nil {
-		box.Set(on)
+}
+
+func (p *checks) remove(ports []int) {
+	first := len(p.order)
+	for _, port := range ports {
+		if rank := p.rank[port]; rank != 0 {
+			first = min(first, rank-1)
+			delete(p.rank, port)
+			if box := p.boxes[port-1]; box != nil {
+				box.Set(false)
+			}
+		}
 	}
+	kept := p.order[:first]
+	for _, port := range p.order[first:] {
+		if p.rank[port] != 0 {
+			kept = append(kept, port)
+			p.rank[port] = len(kept)
+		}
+	}
+	p.order = kept
 }
 
 func (p *checks) box(port int) *ui.Signal[bool] {
@@ -69,8 +86,9 @@ type logLine struct {
 }
 
 type cadenceLaunch struct {
-	ready   chan struct{}
-	session *cadence.Session // published by closing ready, including after a failed connection
+	ready    chan struct{}
+	fastExit chan struct{}
+	session  *cadence.Session // published by closing ready, including after a failed connection
 }
 
 type App struct {
@@ -115,18 +133,7 @@ func Run(credit, licenses string, icon []byte) error {
 		if len(icon) != 0 {
 			_ = a.win.SetIcon(icon)
 		}
-		a.win.OnClose(func(e *mygo.CloseEvent) {
-			if a.operation.Peek() != idle {
-				r, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Type: mygo.MessageQuestion, Title: "停止等待并关闭？", Message: "操作尚未结束，关闭本工具不会关闭 Cadence。", Detail: "已经开始的 Cadence 调用可能继续执行，请在其窗口核对结果。", Buttons: []string{"关闭本工具", "继续等待"}, DefaultButton: 1, CancelButton: 1})
-				if err != nil || r.Button != 0 {
-					e.PreventDefault()
-					return
-				}
-			}
-			a.closing = true
-			a.stop()
-			mygo.App.Exit(0)
-		})
+		a.win.OnClose(a.closeWindow)
 	})
 	return mygo.App.Run()
 }
@@ -173,7 +180,7 @@ func (a *App) reset(doc *touchstone.Document) {
 		n = len(doc.Names)
 	}
 	for i := range a.pick {
-		a.pick[i] = checks{boxes: make([]*ui.Signal[bool], n), rank: map[int]int{}}
+		a.pick[i] = checks{boxes: make([]*ui.Signal[bool], n), rank: map[int]int{}, header: ui.NewSignal(ui.CheckOff)}
 	}
 	a.counts.Set([3]int{})
 	a.doc.Set(doc)
@@ -187,14 +194,63 @@ func (a *App) choose() {
 	if path := a.path.Peek(); path != "" {
 		dir = filepath.Dir(path)
 	}
-	previous := a.launch
-	if previous == nil {
+	if a.launch == nil {
 		a.chooseFile(dir)
 		return
 	}
-	gen := a.generation
+	a.stopLaunch(dir)
+}
+
+func (a *App) closeWindow(e *mygo.CloseEvent) {
+	e.PreventDefault()
+	if a.closing {
+		return
+	}
+	if op := a.operation.Peek(); op == loading || op == sending {
+		r, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent: a.win, Type: mygo.MessageQuestion, Title: "确认关闭？",
+			Message: "操作尚未结束，是否关闭本工具及其启动的 Cadence？",
+			Detail:  "当前操作可能中断，未保存的结果会丢失。",
+			Buttons: []string{"一起关闭", "继续等待"}, DefaultButton: 1, CancelButton: 1,
+		})
+		if err != nil || r.Button != 0 {
+			return
+		}
+	}
+	a.closing = true
+	if a.launch == nil {
+		a.exit()
+		return
+	}
+	a.win.Hide()
+	if a.debugWindow != nil {
+		a.debugWindow.Hide()
+	}
+	if a.operation.Peek() != replacing {
+		a.stopLaunch("")
+	}
+	deadline := a.launch.fastExit
+	time.AfterFunc(250*time.Millisecond, func() { close(deadline) })
+}
+
+func (a *App) exit() {
+	a.stop()
+	mygo.App.Exit(0)
+}
+
+func (a *App) stopLaunch(dir string) {
+	previous := a.launch
+	previous.fastExit = make(chan struct{})
 	a.operation.Set(replacing)
-	a.status.Set("正在关闭旧 Cadence")
+	a.status.Set("正在关闭 Cadence")
+	// Interrupt startup, but keep an established connection alive for shutdown.
+	select {
+	case <-previous.ready:
+	default:
+		if a.detach != nil {
+			a.detach()
+		}
+	}
 	go func() {
 		select {
 		case <-a.life.Done():
@@ -202,38 +258,36 @@ func (a *App) choose() {
 		case <-previous.ready:
 		}
 		old := previous.session
-		if old == nil {
-			a.post(gen, func() {
-				a.operation.Set(idle)
-				a.launch = nil
-				a.status.Set("等待加载 S 参数")
-				a.chooseFile(dir)
-			})
-			return
-		}
 		var err error
 		if old != nil {
-			a.post(gen, func() { a.log(fmt.Sprintf("正在关闭旧 Cadence（PID %d）", old.PID())) })
-			err = old.StopCadence(a.life)
+			a.win.Update(func() { a.log(fmt.Sprintf("正在关闭 Cadence（PID %d）", old.PID())) })
+			err = old.StopCadence(a.life, previous.fastExit)
 		}
-		a.post(gen, func() {
+		a.win.Update(func() {
+			a.generation++
 			a.operation.Set(idle)
+			a.session.Set(nil)
 			if err != nil {
-				a.status.Set("关闭旧 Cadence 失败")
-				if old != nil {
-					a.log(fmt.Sprintf("PID %d：%v。请关闭旧窗口后重试加载。", old.PID(), err))
-				} else {
-					a.log("旧 Cadence 进程尚未建立连接，无法完成关闭。请重试加载。")
+				if a.closing {
+					a.closing = false
+					if a.debugWindow != nil {
+						a.debugWindow.Show()
+					}
+					a.win.Show()
 				}
+				a.status.Set("关闭 Cadence 失败")
+				a.log(fmt.Sprintf("PID %d：%v。请手动关闭对应窗口后重试。", old.PID(), err))
 				return
 			}
-			a.generation++
+			if a.closing {
+				a.exit()
+				return
+			}
 			if a.detach != nil {
 				a.detach()
 				a.detach = nil
 			}
 			a.launch = nil
-			a.session.Set(nil)
 			a.reset(nil)
 			a.path.Set("")
 			a.status.Set("等待加载 S 参数")
@@ -377,15 +431,34 @@ func (a *App) load(path string) {
 }
 
 func (a *App) updateCounts() {
-	a.counts.Set([3]int{len(a.pick[0].order), len(a.pick[1].order), len(a.pick[2].order)})
+	var counts [3]int
+	for i := range a.pick {
+		p := &a.pick[i]
+		counts[i] = len(p.order)
+		limit := len(p.boxes)
+		if i == 0 {
+			limit = min(limit, victimCount(a.mode.Peek()))
+		}
+		state := ui.CheckMixed
+		if counts[i] == 0 {
+			state = ui.CheckOff
+		} else if counts[i] == limit {
+			state = ui.CheckOn
+		}
+		p.header.Set(state)
+	}
+	a.counts.Set(counts)
 }
 
 func (a *App) setMode() {
+	if a.doc.Peek() == nil {
+		return
+	}
 	if a.mode.Peek() == single && len(a.pick[0].order) > 1 {
-		a.pick[0].set(a.pick[0].order[1], false)
-		a.updateCounts()
+		a.pick[0].remove(a.pick[0].order[1:])
 		a.log("切换单端模式：保留先勾选的 Victim 端口。")
 	}
+	a.updateCounts()
 }
 
 func victimCount(mode string) int {
@@ -395,20 +468,35 @@ func victimCount(mode string) int {
 	return 1
 }
 
-func (a *App) setPort(i, port int, on bool) {
-	p := &a.pick[i]
-	if i == 0 && on && p.rank[port] == 0 && len(p.order) >= victimCount(a.mode.Peek()) {
-		p.set(port, false)
-		return
-	}
-	if on {
-		for other := range a.pick {
-			if other != i && a.pick[other].rank[port] != 0 {
-				a.pick[other].set(port, false)
-			}
+func (a *App) availableVictims(ports []int) []int {
+	p := &a.pick[0]
+	remaining := victimCount(a.mode.Peek()) - len(p.order)
+	var add []int
+	for _, port := range ports {
+		if len(add) >= remaining {
+			break
+		}
+		if p.rank[port] == 0 {
+			add = append(add, port)
 		}
 	}
-	p.set(port, on)
+	return add
+}
+
+func (a *App) setPorts(i int, ports []int, on bool) {
+	if on {
+		if i == 0 {
+			ports = a.availableVictims(ports)
+		}
+		for other := range a.pick {
+			if other != i {
+				a.pick[other].remove(ports)
+			}
+		}
+		a.pick[i].add(ports)
+	} else {
+		a.pick[i].remove(ports)
+	}
 	a.updateCounts()
 }
 
