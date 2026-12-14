@@ -2,6 +2,6 @@
 /build/
 /dist/
 /*.syso
-/psxt_cal_sigrity.exe
+/psxt_cal.exe
 /.idea/
 __pycache__/

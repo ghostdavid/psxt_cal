@@ -9,7 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"psxt_cal_sigrity/internal/desktop"
+	"psxt_cal/internal/desktop"
 )
 
 //go:embed mygo.json

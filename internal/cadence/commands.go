@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"psxt_cal_sigrity/internal/calculation"
+	"psxt_cal/internal/calculation"
 )
 
 type request struct {

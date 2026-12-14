@@ -25,10 +25,15 @@ const maxPorts = 65535
 const maxHeader = 64 << 20
 
 type Document struct {
-	Path   string
-	Names  []string
-	Source string
-	stamp  os.FileInfo
+	Path            string
+	Names           []string
+	Source          string
+	Reference       []float64
+	ReferenceSource string
+	ReferenceError  error
+	stamp           os.FileInfo
+	dataOffset      int64
+	format          matrixFormat
 }
 
 func (d *Document) Unchanged() error {
@@ -144,6 +149,7 @@ func (h *header) keyword(s string) error {
 	case "end information":
 		h.inInfo = false
 	case "reference":
+		h.v2 = true
 		h.refContinuation = true
 	}
 	return nil
@@ -185,8 +191,16 @@ func (h *header) resolve() ([]string, string, error) {
 	return names, source, nil
 }
 
-// Stop at the first frequency token; a wide matrix row need not fit in memory.
 func Read(ctx context.Context, path string) (*Document, error) {
+	d, err := ReadPorts(ctx, path)
+	if err == nil && d.ReferenceError != nil {
+		return nil, d.ReferenceError
+	}
+	return d, err
+}
+
+// The host imports the original network. Reference errors only block local calculation.
+func ReadPorts(ctx context.Context, path string) (*Document, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -216,6 +230,10 @@ func Read(ctx context.Context, path string) (*Document, error) {
 		r.Discard(3)
 	}
 	h := header{n: n, anNames: make(map[int]string)}
+	format := matrixFormat{unit: 1e9, encoding: "MA", layout: "FULL"}
+	var refs references
+	var refErr error
+	var offset int64
 	used := 0
 	for line := 1; ; line++ {
 		if err := ctx.Err(); err != nil {
@@ -244,6 +262,11 @@ func Read(ctx context.Context, path string) (*Document, error) {
 			if h.v2 && !h.network {
 				return nil, fmt.Errorf("第 %d 行前缺少 [Network Data]", line)
 			}
+			pos, e := f.Seek(0, io.SeekCurrent)
+			if e != nil {
+				return nil, e
+			}
+			offset = pos - int64(r.Buffered())
 			var token []byte
 			for len(token) <= 128 {
 				v, e := r.ReadByte()
@@ -290,6 +313,12 @@ func Read(ctx context.Context, path string) (*Document, error) {
 			h.inTable = false
 			body, _, _ := strings.Cut(s, "!")
 			body = strings.TrimSpace(body)
+			if refErr == nil {
+				if e := refs.parse(body, h.refContinuation, n); e != nil {
+					refErr = fmt.Errorf("第 %d 行：%w", line, e)
+				}
+			}
+			format.parse(body)
 			switch {
 			case strings.HasPrefix(body, "["):
 				err = h.keyword(body)
@@ -309,7 +338,10 @@ func Read(ctx context.Context, path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Document{Path: path, Names: names, Source: source, stamp: st}
+	d := &Document{Path: path, Names: names, Source: source, ReferenceError: refErr, stamp: st, dataOffset: offset, format: format}
+	if refErr == nil {
+		d.Reference, d.ReferenceSource, d.ReferenceError = refs.resolve(n)
+	}
 	if err = d.Unchanged(); err != nil {
 		return nil, err
 	}

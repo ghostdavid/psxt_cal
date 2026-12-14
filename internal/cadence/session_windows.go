@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"psxt_cal_sigrity/internal/calculation"
+	"psxt_cal/internal/calculation"
 )
 
 //go:embed worker.py

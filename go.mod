@@ -1,4 +1,4 @@
-module psxt_cal_sigrity
+module psxt_cal
 
 go 1.27.3
 

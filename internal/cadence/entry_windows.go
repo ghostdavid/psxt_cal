@@ -35,7 +35,7 @@ func DefaultEntryDir() (string, error) {
 	if !filepath.IsAbs(root) {
 		return "", errors.New("用户缓存路径不是绝对路径")
 	}
-	return filepath.Join(root, "psxt_cal_sigrity", "cadence"), nil
+	return filepath.Join(root, "psxt_cal", "cadence"), nil
 }
 
 func checkDir(dir, createFrom string) error {

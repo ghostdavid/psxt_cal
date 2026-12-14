@@ -8,7 +8,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"psxt_cal_sigrity/internal/touchstone"
+	"psxt_cal/internal/calculation"
+	"psxt_cal/internal/touchstone"
 )
 
 var theme = func() *ui.Theme {
@@ -35,15 +36,22 @@ var columns = []ui.TableColumn{
 func (a *App) view() {
 	c := ui.Current()
 	c.SetTheme(theme)
+	a.bindScale(c)
+	ui.Watch(a.transparency.Get, func(value, prev float64) {
+		if value != prev {
+			a.win.SetOpacity(1 - value/100)
+		}
+	})
 	logHeight := defaultLogHeight(c)
 	a.split = ui.NewSignal(logHeight)
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Button("加载 S 参数").Tooltip("重新加载会先关闭本工具打开的旧 Cadence 窗口").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
+			ui.Button("加载 S 参数").Tooltip("选择 .sNp 文件；Cadence 模式下重载会先关闭旧会话").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
 			ui.TextInput(a.path).Placeholder("尚未选择 .sNp 文件").ReadOnly(true).Style(s.Grow(1), s.MinWidth(0)).Label("S 参数文件路径").Tooltip(a.path)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text("设置计算模式")
+			ui.Text(a.backend).Style(s.TextColor(theme.Accent), s.FontWeight(s.Semibold))
+			ui.Text("端口模式")
 			ui.Select(a.mode, []string{single, diff}).Style(s.Width(118)).Label("计算模式").Disabled(func() bool { return a.operation.Get() != idle }).OnChange(a.setMode)
 			ui.Show(func() bool { return a.mode.Get() == diff }, func() {
 				ui.Text("每列按勾选顺序两两配对：先 +，后 −").Style(s.FontSize(12), s.TextColor(theme.TextMuted), s.SingleLine(true))
@@ -51,12 +59,23 @@ func (a *App) view() {
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("端口选择列表").Style(s.FontWeight(s.Bold))
+			ui.Show(a.localBusy.Get, func() { ui.Button("取消计算").OnClick(func() { a.stopLocal(); a.status.Set("已取消计算") }) })
 			ui.PrimaryButton("计算").Disabled(func() bool {
-				return a.operation.Get() != idle || a.session.Get() == nil || a.validation() != ""
+				return a.operation.Get() != idle || a.localBusy.Get() || a.doc.Get() == nil || (a.backend.Get() == cadenceMode && a.session.Get() == nil) || a.validation() != ""
 			}).Tooltip(a.validation).OnClick(a.calculate)
-			ui.Text(a.selectionInfo).Style(s.FontSize(12), s.SingleLine(true), s.TextColor(theme.TextMuted))
+			ui.Text(a.selectionInfo).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.SingleLine(true), s.TextColor(theme.TextMuted)).Tooltip(a.selectionInfo)
 		})
-		ui.SplitVertical(a.split, func() { a.portTable() }, func() { a.logView() }).Second().Limits(ui.SplitLimits{FirstMin: 80, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+		ui.SplitVertical(a.split, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
+				a.portTable()
+				ui.Show(func() bool { return a.backend.Get() == localMode && a.doc.Get() != nil }, func() {
+					zoom := ui.NewSignal(plotZoom{span: 1})
+					ui.Watch(a.plot.Get, func(_, _ *calculation.Result) { zoom.Set(plotZoom{span: 1}) })
+					ui.Column().Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.Height(s.Fill), s.Background(theme.Surface)).Children(func() { a.chart(zoom) })
+					a.chartSettings(zoom)
+				})
+			})
+		}, func() { a.logView() }).Second().Limits(ui.SplitLimits{FirstMin: 330, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Button(func() string {
 				if a.topmost.Get() {
@@ -64,17 +83,8 @@ func (a *App) view() {
 				}
 				return "未置顶"
 			}).Selected(a.topmost).Tooltip("切换窗口置顶").OnClick(a.toggleTopmost)
-			transparency := ui.NewSignal(0.0)
-			ui.Text("透明度")
-			ui.StepSlider(transparency, 0, 80, 1).Style(s.Width(128)).Label("主窗口透明度").Tooltip("0% 为完全不透明")
-			ui.Textf("%.0f%%", transparency).Style(s.Width(40), s.SingleLine(true))
-			ui.Watch(transparency.Get, func(value, prev float64) {
-				if value != prev {
-					a.win.SetOpacity(1 - value/100)
-				}
-			})
 			ui.Box().Style(s.Grow(1))
-			stopping := func() bool { return a.operation.Get() == replacing }
+			stopping := func() bool { return a.operation.Get() != idle }
 			ui.Button("设置").Disabled(stopping).OnClick(a.showSettings)
 			ui.Button(a.credit).Tooltip("关于").Disabled(stopping).OnClick(func() { a.showAbout(a.win) })
 		})
@@ -96,6 +106,11 @@ func (a *App) selectionInfo() string {
 }
 
 func (a *App) validation() string {
+	if a.backend.Get() == localMode {
+		if _, reason := targetOhms(a.ohms.Get(), a.doc.Get()); reason != "" {
+			return reason
+		}
+	}
 	return validateCounts(a.mode.Get(), a.counts.Get())
 }
 
@@ -118,9 +133,9 @@ func (a *App) portLabel(i, port int) string {
 
 func (a *App) portColor(port int) s.Attr {
 	return s.Of(
-		s.When(a.pick[0].box(port), s.TextColor(s.Hex("#1453bc"))),
-		s.When(a.pick[1].box(port), s.TextColor(s.Hex("#bd2525"))),
-		s.When(a.pick[2].box(port), s.TextColor(s.Hex("#08723c"))),
+		s.When(a.pick[0].box(port), s.TextColor(s.Hex("#1453bc")), s.FontWeight(s.Bold)),
+		s.When(a.pick[1].box(port), s.TextColor(s.Hex("#bd2525")), s.FontWeight(s.Bold)),
+		s.When(a.pick[2].box(port), s.TextColor(s.Hex("#009437")), s.FontWeight(s.Bold)),
 	)
 }
 
@@ -139,9 +154,28 @@ func (a *App) portTable() {
 		tableColumns := slices.Clone(columns)
 		width := c.ShapeText(columns[1].Title, s.FontWeight(s.Semibold), 0).Width
 		for _, name := range doc.Names {
-			width = max(width, c.ShapeText(name, s.SingleLine(true), 0).Width)
+			width = max(width, c.ShapeText(name, s.Of(s.SingleLine(true), s.FontWeight(s.Bold)), 0).Width)
 		}
 		tableColumns[1].Width = width + 20
+		layout := ui.NewSignalFunc(ui.TableLayout{}, ui.TableLayout.Equal)
+		size := c.Size()
+		tableWidth := func() float32 {
+			available := size.Get().Width - 28
+			if a.backend.Get() == cadenceMode {
+				return available
+			}
+			widths := layout.Get().Widths
+			total := float32(2) + theme.ScrollbarStyle.TrackWidth
+			for _, col := range tableColumns {
+				w := widths[col.Title]
+				if w <= 0 {
+					w = col.Width
+				}
+				total += max(w, col.MinWidth)
+			}
+			room := available - chartSettingsWidth - 16
+			return min(total, max(room-380, room*0.34))
+		}
 		busy := func() bool { return a.operation.Get() != idle }
 		table := ui.Table(ports, func(port int) int { return port }, tableColumns, func(port, col int) {
 			switch col {
@@ -149,22 +183,35 @@ func (a *App) portTable() {
 				ui.Text(strconv.Itoa(port)).Style(s.SingleLine(true), a.portColor(port))
 			case 1:
 				name := doc.Names[port-1]
-				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), a.portColor(port)).Tooltip(name)
+				ui.Text(name).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), a.portColor(port)).Tooltip(func() string {
+					if a.backend.Get() == localMode && doc.ReferenceError == nil {
+						return fmt.Sprintf("%s · 文件参考阻抗 %g Ω", name, doc.Reference[port-1])
+					}
+					return name
+				})
 			default:
 				i := col - 2
 				p := &a.pick[i]
 				box := p.box(port)
-				ui.Checkbox(box, "").Label(fmt.Sprintf("端口 %d %s", port, roles[i])).Disabled(func() bool {
-					return a.operation.Get() != idle || i == 0 && !box.Get() && a.counts.Get()[0] >= victimCount(a.mode.Get())
-				}).OnChange(func() { a.setPorts(i, []int{port}, box.Peek()) }).Children(func() {
+				full := func() bool { return i == 0 && !box.Get() && a.counts.Get()[0] >= victimCount(a.mode.Get()) }
+				ui.Checkbox(box, "").Label(fmt.Sprintf("端口 %d %s", port, roles[i])).Disabled(busy).Style(s.When(full, s.Opacity(0.35))).OnChange(func() {
+					if i == 0 && box.Peek() && p.rank[port] == 0 && len(p.order) >= victimCount(a.mode.Peek()) {
+						box.Set(false)
+						return
+					}
+					a.setPorts(i, []int{port}, box.Peek())
+				}).Children(func() {
 					ui.Show(func() bool { return box.Get() && a.mode.Get() == diff }, func() {
 						ui.Text(func() string { return a.portLabel(i, port) }).Style(s.SingleLine(true))
 					})
 				})
 			}
-		}).RowHeight(30).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
-		table.SelectMany(selected).CellMenu(func(m *ui.Menu, _, _ int) {
+		}).Columns(layout).RowHeight(30).Style(s.Width(tableWidth), s.NoShrink(true), s.Height(s.Fill), s.Background(theme.Surface), s.BorderWidth(1), s.BorderColor(theme.Border)).Label("端口选择列表")
+		menu := func(m *ui.Menu) {
 			chosen := selected.PeekKeys()
+			if len(chosen) == 0 {
+				return
+			}
 			slices.Sort(chosen)
 			for i, role := range roles {
 				n := len(chosen)
@@ -177,7 +224,9 @@ func (a *App) portTable() {
 					}
 				})
 			}
-		}).HeaderCell(func(_ ui.Element, col int) {
+		}
+		table.Rows.Element.ContextMenu(menu)
+		table.SelectMany(selected).CellMenu(func(m *ui.Menu, _, _ int) { menu(m) }).HeaderCell(func(_ ui.Element, col int) {
 			if col < 2 {
 				return
 			}
