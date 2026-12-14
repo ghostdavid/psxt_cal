@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Public)
+param([switch]$Public, [switch]$Plain)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $go = Get-Command go -ErrorAction SilentlyContinue
@@ -9,6 +9,7 @@ if (-not $go) {
 }
 $config = Get-Content -Raw -LiteralPath mygo.json | ConvertFrom-Json
 $label = "$($config.name)-v$($config.version)"
+if ($Plain) { $label += '-plain' }
 $env:GOFLAGS = '-mod=readonly -p=4 -trimpath -buildvcs=false'
 Remove-Item Env:MYGO_LDFLAGS,Env:MYGO_INSPECTOR -ErrorAction SilentlyContinue
 if ($Public) {
@@ -36,7 +37,35 @@ try {
         $env:GOCACHE = Join-Path $stage 'go-cache'
         $env:GOCACHEPROG = ''
     }
-    & go tool mygo build -platform windows/amd64 -skip-installer -o $stage
+    $buildArgs = @('build', '-platform', 'windows/amd64', '-skip-installer', '-o', $stage)
+    if ($Plain) {
+        & go tool mygo @buildArgs
+    } else {
+        # MyGo imports its internal packages; give only the staged CLI a matching module prefix.
+        $src = & go list -f '{{.Dir}}' github.com/egoist/mygo/cmd/mygo
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot locate MyGo CLI.' }
+        $cli = Join-Path $stage 'mygo'
+        Copy-Item -LiteralPath $src -Destination $cli -Recurse -Force
+        $mod = Join-Path $stage 'cli.mod'
+        Copy-Item go.mod $mod
+        Copy-Item go.sum (Join-Path $stage 'cli.sum')
+        & go mod edit '-module=github.com/egoist/mygo/psxtbuild' $mod
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare MyGo CLI module.' }
+
+        $proc = Join-Path $cli 'proc.go'
+        $code = [IO.File]::ReadAllText($proc)
+        $before = 'cmd := goCommandContext(ctx, c.root, env, args...)'
+        $after = 'cmd := goCommandContext(ctx, c.root, env, append([]string{"tool", "garble"}, args...)...)'
+        if ($code.Split($before, [StringSplitOptions]::None).Length -ne 2) {
+            throw 'MyGo build entry changed; review Garble integration.'
+        }
+        (Get-Item -LiteralPath $proc).IsReadOnly = $false
+        [IO.File]::WriteAllText($proc, $code.Replace($before, $after))
+        $env:GOGARBLE = 'psxt_cal'
+        $env:GARBLE_CACHE = Join-Path $stage 'garble-cache'
+        Write-Host "Garble: $env:GOGARBLE (MyGo production build)"
+        & go run "-modfile=$mod" $cli @buildArgs
+    }
     if ($LASTEXITCODE -ne 0) { throw 'MyGo build failed.' }
     $pkg = Join-Path $stage 'windows-amd64'
     $binary = "$($config.name).exe"

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -23,24 +24,85 @@ func plotArea(r ui.Rect) ui.Rect {
 	return ui.Rect{X: r.X + left + (w-pw)/2, Y: r.Y + top + (h-ph)/2, W: pw, H: ph}
 }
 
-func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom]) {
+type plotScale struct {
+	shown                 [3]bool
+	start, end, low, high float64
+}
+
+func (p plotScale) x(r ui.Rect, hz float64) float32 {
+	return r.X + float32((hz-p.start)/(p.end-p.start))*r.W
+}
+
+func (p plotScale) markX(r ui.Rect, m marker) (float32, bool) {
+	if !m.active || r.Empty() || p.start >= p.end || p.low >= p.high {
+		return -1, false
+	}
+	if m.hz < math.Nextafter(p.start, math.Inf(-1)) || m.hz > math.Nextafter(p.end, math.Inf(1)) {
+		return -1, false
+	}
+	return p.x(r, m.hz), true
+}
+
+func (p plotScale) markText(r ui.Rect, x float32) string {
+	if x <= r.X {
+		return strconv.FormatFloat(max(0, p.start)/1e9, 'f', -1, 64)
+	}
+	if x >= r.X+r.W {
+		return strconv.FormatFloat(p.end/1e9, 'f', -1, 64)
+	}
+	frac := float64(x-r.X) / float64(r.W)
+	hz := max(0, p.start+frac*(p.end-p.start))
+	digits := max(0, int(math.Ceil(math.Log10(1e9*float64(r.W)/(p.end-p.start))))+1)
+	rounded := strconv.FormatFloat(hz/1e9, 'f', digits, 64)
+	if v := parseMark(rounded).hz; v < p.start || v > p.end {
+		return strconv.FormatFloat(hz/1e9, 'f', -1, 64)
+	}
+	return rounded
+}
+
+func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom], scale *ui.Memo[plotScale], mark *ui.Signal[string]) {
 	area := func() ui.Rect {
 		bounds := canvas.Bounds()
 		return plotArea(ui.Rect{W: bounds.W, H: bounds.H})
 	}
-	var dragging bool
+	hitMark := func(x, y float32) (float32, bool) {
+		r := area()
+		line, ok := scale.Peek().markX(r, parseMark(mark.Peek()))
+		return x - line, ok && y >= r.Y && y <= r.Y+r.H && math.Abs(float64(x-line)) <= 6
+	}
+	hot := ui.NewSignal(false)
+	canvas.Style(s.When(hot, s.Cursor(s.CursorResizeEW)))
+	canvas.OnPointerMove(func(x, y float32) {
+		_, hit := hitMark(x, y)
+		hot.Set(hit)
+	})
+	canvas.OnHover(func(in bool) {
+		if !in {
+			hot.Set(false)
+		}
+	})
+	var draggingMark bool
+	var offset float32
 	var last ui.Point
 	canvas.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
-			dragging = ev.Button == 2
 			last = ui.Point{X: ev.X, Y: ev.Y}
+			if ev.Button == 0 {
+				offset, draggingMark = hitMark(ev.X, ev.Y)
+				hot.Set(draggingMark)
+			}
 		case ui.PointerMove:
-			if !dragging || ev.Button != 2 {
+			r := area()
+			if r.Empty() {
 				return
 			}
-			r := area()
-			if !r.Empty() {
+			switch ev.Button {
+			case 0:
+				if draggingMark && ev.X != last.X {
+					mark.Set(scale.Peek().markText(r, ev.X-offset))
+				}
+			case 2:
 				z := zoom.Peek()
 				z.left = z.bound(z.left - float64((ev.X-last.X)/r.W)*z.span)
 				z.top = z.bound(z.top - float64((ev.Y-last.Y)/r.H)*z.span)
@@ -48,11 +110,15 @@ func bindPlotNavigation(canvas ui.Element, zoom *ui.Signal[plotZoom]) {
 			}
 			last = ui.Point{X: ev.X, Y: ev.Y}
 		case ui.PointerRelease, ui.PointerCancel:
-			dragging = false
+			draggingMark = false
+			hot.Set(false)
 		}
 	})
 	canvas.OnScroll(func(ev ui.ScrollEvent) bool {
 		r := area()
+		if draggingMark {
+			return true
+		}
 		if ev.DY == 0 || r.Empty() {
 			return false
 		}

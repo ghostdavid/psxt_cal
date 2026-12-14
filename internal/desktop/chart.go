@@ -49,7 +49,7 @@ func (a *App) chartSettings(zoom *ui.Signal[plotZoom]) {
 			divider()
 			ui.Text("Mark (GHz)").Style(s.FontWeight(s.Semibold))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.TextInput(a.mark).Placeholder("全频段").Style(s.Grow(1), s.MinWidth(0)).Label("Mark 频率 GHz")
+				ui.TextInput(a.mark).Placeholder("全频段").Style(s.Grow(1), s.MinWidth(0)).Label("Mark 频率 GHz").Tooltip("输入频率后，可用鼠标左键左右拖动图中虚线")
 				ui.Button("清除").OnClick(func() { a.mark.Set("") })
 			})
 			divider()
@@ -91,21 +91,21 @@ func (a *App) chart(zoom *ui.Signal[plotZoom]) {
 					}
 				}
 			})
-			canvas := ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("串扰功率和曲线").Draw(func(p *ui.Painter, r ui.Rect) {
+			scale := ui.NewMemo(func() plotScale {
 				var shown [3]bool
 				for i, on := range a.visible {
-					shown[i] = result.Available[i] && on.Peek()
+					shown[i] = result.Available[i] && on.Get()
 				}
-				drawPlot(p, r, result, shown, mark.Peek(), zoom.Peek(), float32(a.curveWidth.Peek()))
+				return newPlotScale(result.Points, shown, zoom.Get())
 			})
-			bindPlotNavigation(canvas, zoom)
+			canvas := ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Label("串扰功率和曲线").Draw(func(p *ui.Painter, r ui.Rect) {
+				drawPlot(p, r, result, scale.Peek(), mark.Peek(), float32(a.curveWidth.Peek()))
+			})
+			bindPlotNavigation(canvas, zoom, scale, a.mark)
 			ui.Effect(func() {
-				zoom.Get()
+				scale.Get()
 				a.curveWidth.Get()
 				mark.Get()
-				for _, on := range a.visible {
-					on.Get()
-				}
 				canvas.Repaint()
 			})
 			ui.Text(func() string {
@@ -147,16 +147,7 @@ func (a *App) chart(zoom *ui.Signal[plotZoom]) {
 	})
 }
 
-func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, shown [3]bool, m marker, z plotZoom, stroke float32) {
-	points := result.Points
-	area := plotArea(r)
-	if area.Empty() {
-		return
-	}
-	label := func(text string, x, y, align float32) {
-		layout := p.ShapeText(text, s.FontSize(12), 0)
-		p.Text(layout, x-align*layout.Width, y-layout.Height/2, theme.Text)
-	}
+func newPlotScale(points []calculation.Point, shown [3]bool, z plotZoom) plotScale {
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, pt := range points {
 		for i, v := range pt.DB {
@@ -167,12 +158,7 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, shown [3]boo
 		}
 	}
 	if math.IsInf(lo, 1) {
-		msg := "当前曲线功率为零（−∞ dB）"
-		if shown == [3]bool{} {
-			msg = "请勾选要显示的曲线"
-		}
-		label(msg, r.X+r.W/2, r.Y+r.H/2, 0.5)
-		return
+		return plotScale{shown: shown}
 	}
 	low, high := math.Floor((lo-1)/5)*5, math.Ceil((hi+1)/5)*5
 	start, end := points[0].Hz, points[len(points)-1].Hz
@@ -186,11 +172,34 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, shown [3]boo
 		start, end = start+z.left*(end-start), start+(z.left+z.span)*(end-start)
 		low, high = high-(z.top+z.span)*(high-low), high-z.top*(high-low)
 	}
-	if start >= end || low >= high {
+	return plotScale{shown: shown, start: start, end: end, low: low, high: high}
+}
+
+func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotScale, m marker, stroke float32) {
+	points := result.Points
+	area := plotArea(r)
+	if area.Empty() {
+		return
+	}
+	label := func(text string, x, y, align float32) {
+		layout := p.ShapeText(text, s.FontSize(12), 0)
+		p.Text(layout, x-align*layout.Width, y-layout.Height/2, theme.Text)
+	}
+	shown := scale.shown
+	start, end, low, high := scale.start, scale.end, scale.low, scale.high
+	if low >= high {
+		msg := "当前曲线功率为零（−∞ dB）"
+		if shown == [3]bool{} {
+			msg = "请勾选要显示的曲线"
+		}
+		label(msg, r.X+r.W/2, r.Y+r.H/2, 0.5)
+		return
+	}
+	if start >= end {
 		return
 	}
 	left, right, top, bottom := area.X, area.X+area.W, area.Y, area.Y+area.H
-	x := func(hz float64) float32 { return left + float32((hz-start)/(end-start))*(right-left) }
+	x := func(hz float64) float32 { return scale.x(area, hz) }
 	y := func(db float64) float32 { return bottom - float32((db-low)/(high-low))*(bottom-top) }
 	grid, axis := s.Hex("#dae5e8"), theme.Text
 	nx, ny := max(1, min(10, int((right-left)/95))), max(1, min(10, int((bottom-top)/42)))
@@ -217,9 +226,8 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, shown [3]boo
 	}
 	label("dB", r.X+1, top-19, 0)
 	label("频率 (GHz)", (left+right)/2, bottom+32, 0.5)
-	markX := float32(-1)
-	if m.active && m.hz >= start && m.hz <= end {
-		markX = x(m.hz)
+	markX, showMark := scale.markX(area, m)
+	if showMark {
 		for yy := top; yy < bottom; yy += 10 {
 			p.Line(markX, yy, markX, min(yy+6, bottom), 1.3, theme.Text)
 		}

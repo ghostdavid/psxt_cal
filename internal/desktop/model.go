@@ -102,7 +102,8 @@ type App struct {
 	generation                          uint64
 	confirming, closing                 bool
 	pendingPicker                       *string
-	credit, licenses                    string
+	credit                              string
+	icon                                *ui.Bitmap
 	exe, entryDir, path, mode, status   *ui.Signal[string]
 	operation                           *ui.Signal[operation]
 	doc                                 *ui.Signal[*touchstone.Document]
@@ -113,7 +114,7 @@ type App struct {
 	lines                               *ui.Signal[[]logLine]
 	logWidth                            *ui.Signal[float64]
 	debugCommands                       *ui.TextBuffer
-	debugEnabled, topmost               *ui.Signal[bool]
+	debugEnabled, cadenceTopmost        *ui.Signal[bool]
 	debugWindow                         *mygo.Window
 	launch                              *cadenceLaunch
 	about                               *ui.Signal[string]
@@ -132,7 +133,7 @@ func Run(credit, licenses string, icon []byte) error {
 	life, stop := context.WithCancel(context.Background())
 	defer stop()
 	a := &App{
-		life: life, stop: stop, credit: cmp.Or(credit, "关于"), licenses: licenses,
+		life: life, stop: stop, credit: cmp.Or(credit, "关于"),
 		backend: ui.NewSignal(localMode), readers: ui.NewSignal(threadLimit()), workers: ui.NewSignal(threadLimit()),
 		ohms: ui.NewSignal(""),
 		plot: ui.NewSignal[*calculation.Result](nil), localBusy: ui.NewSignal(false), mark: ui.NewSignal(""),
@@ -142,12 +143,13 @@ func Run(credit, licenses string, icon []byte) error {
 		mode: ui.NewSignal(single), status: ui.NewSignal("等待加载 S 参数"), operation: ui.NewSignal(idle),
 		doc: ui.NewSignal[*touchstone.Document](nil), session: ui.NewSignal[*cadence.Session](nil),
 		counts: ui.NewSignal([3]int{}),
-		lines:  ui.NewSignalFunc([]logLine(nil), nil), logWidth: ui.NewSignal(0.0), debugCommands: ui.NewTextBuffer(""), debugEnabled: ui.NewSignal(false), topmost: ui.NewSignal(true),
-		about: ui.NewSignal(title + " · " + mygo.App.Name() + "\n软件版本：v" + mygo.App.Version() + "\n以下是许可证和第三方调用声明\n\n" + "默认在本机读取 S 参数、计算并绘制曲线。仅「调用 Cadence 软件」模式需要自行安装具备有效许可证的 Cadence Sigrity，使用其 curvedb 接口加载网络和计算曲线。\n\n" + licenses),
+		lines:  ui.NewSignalFunc([]logLine(nil), nil), logWidth: ui.NewSignal(0.0), debugCommands: ui.NewTextBuffer(""), debugEnabled: ui.NewSignal(false), cadenceTopmost: ui.NewSignal(true),
+		about: ui.NewSignal(title + " · " + mygo.App.Name() + "\n软件版本：v" + mygo.App.Version() + "\n以下是许可证和第三方调用声明\n\n" + licenses),
 	}
 	a.log("就绪。请选择一个 .sNp 文件。")
 	mygo.App.WhenReady(func() {
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: title, Content: ui.View(a.view), Width: 1280, Height: 946, MinWidth: 880, MinHeight: 640, AlwaysOnTop: true})
+		a.icon, _ = ui.DecodeBitmap(icon)
+		a.win = a.newWindow(mygo.WindowOptions{Title: title, Maximized: true, Width: 1280, Height: 946, MinWidth: 880, MinHeight: 640}, theme, a.view)
 		if len(icon) != 0 {
 			_ = a.win.SetIcon(icon)
 		}
@@ -366,9 +368,12 @@ func (a *App) recordCommands(text string) {
 	}
 }
 
-func (a *App) toggleTopmost() {
-	top := !a.topmost.Peek()
-	a.topmost.Set(top)
+func (a *App) isTopmost() bool {
+	return a.backend.Peek() == cadenceMode && a.cadenceTopmost.Peek()
+}
+
+func (a *App) applyTopmost() {
+	top := a.isTopmost()
 	a.win.SetAlwaysOnTop(top)
 	if a.debugWindow != nil {
 		a.debugWindow.SetAlwaysOnTop(top)

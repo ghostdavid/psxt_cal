@@ -44,11 +44,11 @@ func (a *App) showDebug() {
 		return
 	}
 	var w *mygo.Window
-	w = mygo.NewWindow(mygo.WindowOptions{Title: "调试模式 · Cadence 命令", Parent: a.win, SkipTaskbar: true, AlwaysOnTop: a.topmost.Peek(), BackgroundColor: "#080c10", Width: 900, Height: 460, MinWidth: 400, MinHeight: 220, Content: ui.View(func() {
-		ui.Current().SetTheme(ui.DarkTheme())
-		a.bindScale(ui.Current())
+	dark := *ui.DarkTheme()
+	dark.Background = s.Hex("#080c10")
+	w = a.newWindow(mygo.WindowOptions{Title: "调试模式 · Cadence 命令", Parent: a.win, SkipTaskbar: true, AlwaysOnTop: a.isTopmost(), BackgroundColor: "#080c10", Width: 900, Height: 460, MinWidth: 400, MinHeight: 220}, &dark, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() { w.Close() })
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Gap(6), s.Background(s.Hex("#080c10"))).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8), s.Gap(6), s.Background(s.Hex("#080c10"))).Children(func() {
 			text := ui.TextAreaBuffer(a.debugCommands).ReadOnly(true)
 			autoHideScrollbars(text.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Font("Consolas"), s.FontSize(14), s.NoWrap(true), s.Background(s.Hex("#080c10")), s.TextColor(s.Hex("#e7eff2")))).Label("已发送的 Cadence 命令")
 			follow := func() {
@@ -66,7 +66,7 @@ func (a *App) showDebug() {
 				ui.Button("关闭").OnClick(func() { w.Close() })
 			})
 		})
-	})})
+	})
 	a.debugWindow = w
 	w.OnClosed(func() {
 		a.debugWindow = nil
@@ -94,12 +94,9 @@ func (a *App) appearanceSettings() {
 func (a *App) showSettings() {
 	var w *mygo.Window
 	mode := ui.NewSignal(a.backend.Peek())
-	w = mygo.NewWindow(mygo.WindowOptions{Title: "设置", Parent: a.win, Modal: true, SkipTaskbar: true, Width: 840, Height: 620, MinWidth: 610, MinHeight: 320, Content: ui.View(func() {
-		c := ui.Current()
-		c.SetTheme(theme)
-		a.bindScale(c)
+	w = a.newWindow(mygo.WindowOptions{Title: "设置", Parent: a.win, Modal: true, SkipTaskbar: true, Width: 840, Height: 620, MinWidth: 610, MinHeight: 320}, theme, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() { w.Close() })
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16), s.Gap(12)).Children(func() {
 			autoHideScrollbars(ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(12))).Children(func() {
 				ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 					ui.Text("工作模式").Style(s.FontWeight(s.Bold))
@@ -166,7 +163,19 @@ func (a *App) showSettings() {
 						ui.Button("恢复默认目录").Disabled(func() bool { return a.entryDir.Get() == "" }).OnClick(func() { a.entryDir.Set("") })
 					})
 					ui.Text("执行程序和入口目录在下次加载 S 参数时生效。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
-					ui.Switch(a.debugEnabled, "调试模式").Disabled(func() bool { return a.backend.Get() != cadenceMode }).OnChange(a.toggleDebug)
+					ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
+						inactive := func() bool { return a.backend.Get() != cadenceMode }
+						ui.Button(func() string {
+							if a.cadenceTopmost.Get() {
+								return "窗口置顶"
+							}
+							return "未置顶"
+						}).Selected(a.cadenceTopmost).Disabled(inactive).Tooltip("切换主窗口和调试窗口置顶").OnClick(func() {
+							a.cadenceTopmost.Set(!a.cadenceTopmost.Peek())
+							a.applyTopmost()
+						})
+						ui.Switch(a.debugEnabled, "调试模式").Disabled(inactive).OnChange(a.toggleDebug)
+					})
 					ui.Text("打开独立命令窗，显示实际传给 Cadence 的业务 API 调用。").Style(s.FontSize(12), s.TextColor(theme.TextMuted))
 				})
 				ui.Text("所有设置仅在本次启动有效").Style(s.TextColor(theme.TextMuted))
@@ -184,22 +193,19 @@ func (a *App) showSettings() {
 				ui.Button("关闭").OnClick(func() { w.Close() })
 			})
 		})
-	})})
+	})
 }
 
 func (a *App) showAbout(parent *mygo.Window) {
 	var w *mygo.Window
 	closeWin := func() { w.Close() }
-	w = mygo.NewWindow(mygo.WindowOptions{Title: "关于", Parent: parent, Modal: true, SkipTaskbar: true, Width: 740, Height: 540, MinWidth: 420, MinHeight: 260, Content: ui.View(func() {
-		c := ui.Current()
-		c.SetTheme(theme)
-		a.bindScale(c)
+	w = a.newWindow(mygo.WindowOptions{Title: "关于", Parent: parent, Modal: true, SkipTaskbar: true, Width: 740, Height: 540, MinWidth: 420, MinHeight: 260}, theme, func() {
 		ui.Shortcut(0, ui.KeyEscape, closeWin)
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(16), s.Gap(12)).Children(func() {
 			text := ui.TextArea(a.about).ReadOnly(true)
 			text.SetTextSelection(0, 0)
 			autoHideScrollbars(text.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))).Label("许可证和第三方调用声明")
 			ui.Button("关闭").Style(s.AlignSelf(s.End)).AutoFocus().OnClick(closeWin)
 		})
-	})})
+	})
 }

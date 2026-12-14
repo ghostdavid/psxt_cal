@@ -65,6 +65,7 @@ func (a *App) changeBackend(mode string) {
 	a.stopLocal()
 	a.generation++
 	a.backend.Set(mode)
+	a.applyTopmost()
 	if mode == localMode {
 		a.ohms.Set(fileOhms(a.doc.Peek()))
 		if a.debugWindow != nil {

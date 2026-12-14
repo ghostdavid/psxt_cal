@@ -25,7 +25,10 @@ func main() {
 		}
 		return
 	}
-	var info struct{ Name, Version string }
+	var info struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
 	if err := json.Unmarshal(manifest, &info); err != nil {
 		log.Fatal(err)
 	}

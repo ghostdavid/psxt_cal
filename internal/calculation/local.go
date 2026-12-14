@@ -66,9 +66,8 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 					return
 				}
 				row := samples[i]
-				far := power(row.Values[:split], step)
-				near := power(row.Values[split:], step)
-				result.Points[i] = Point{Hz: row.Hz, DB: [3]float64{10 * math.Log10(far), 10 * math.Log10(near), 10 * math.Log10(far+near)}}
+				db := localCurvesDB(row.Values[:split], row.Values[split:], s.Mode)
+				result.Points[i] = Point{Hz: row.Hz, DB: db}
 			}
 		})
 	}
@@ -89,17 +88,4 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 		result.peaks[i] = peak
 	}
 	return result, nil
-}
-
-func power(values []complex128, step int) float64 {
-	var sum float64
-	for len(values) > 0 {
-		z := values[0]
-		if step == 2 {
-			z = 0.5 * (z - values[1] - values[2] + values[3])
-		}
-		sum += real(z)*real(z) + imag(z)*imag(z)
-		values = values[step*step:]
-	}
-	return sum
 }

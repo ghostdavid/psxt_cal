@@ -35,8 +35,6 @@ var columns = []ui.TableColumn{
 
 func (a *App) view() {
 	c := ui.Current()
-	c.SetTheme(theme)
-	a.bindScale(c)
 	ui.Watch(a.transparency.Get, func(value, prev float64) {
 		if value != prev {
 			a.win.SetOpacity(1 - value/100)
@@ -44,7 +42,7 @@ func (a *App) view() {
 	})
 	logHeight := defaultLogHeight(c)
 	a.split = ui.NewSignal(logHeight)
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(2, 14, 14, 14), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Button("加载 S 参数").Tooltip("选择 .sNp 文件；Cadence 模式下重载会先关闭旧会话").Disabled(func() bool { return a.operation.Get() != idle }).OnClick(a.choose)
 			ui.TextInput(a.path).Placeholder("尚未选择 .sNp 文件").ReadOnly(true).Style(s.Grow(1), s.MinWidth(0)).Label("S 参数文件路径").Tooltip(a.path)
@@ -66,14 +64,7 @@ func (a *App) view() {
 			ui.Text(a.selectionInfo).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.SingleLine(true), s.TextColor(theme.TextMuted)).Tooltip(a.selectionInfo)
 		})
 		ui.SplitVertical(a.split, a.workspace, a.logView).Second().Limits(ui.SplitLimits{FirstMin: 330, SecondMin: 68}).Reset(logHeight).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Button(func() string {
-				if a.topmost.Get() {
-					return "窗口置顶"
-				}
-				return "未置顶"
-			}).Selected(a.topmost).Tooltip("切换窗口置顶").OnClick(a.toggleTopmost)
-			ui.Box().Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.End)).Children(func() {
 			stopping := func() bool { return a.operation.Get() != idle }
 			ui.Button("设置").Disabled(stopping).OnClick(a.showSettings)
 			ui.Button(a.credit).Tooltip("关于").Disabled(stopping).OnClick(func() { a.showAbout(a.win) })
