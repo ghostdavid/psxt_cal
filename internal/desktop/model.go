@@ -20,7 +20,7 @@ import (
 	"psxt_cal/internal/touchstone"
 )
 
-const title = "S参数串扰功率和计算"
+const title = "S参数PowerSum串扰计算"
 const single, diff = "单端模式", "差分模式"
 
 var roles = [...]string{"Victim", "FEXT", "NEXT"}

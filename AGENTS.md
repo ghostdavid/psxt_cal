@@ -1,8 +1,8 @@
-# S参数串扰功率和计算
+# S参数PowerSum串扰计算
 
 ## 概况与交付
 
-`psxt_cal` · v1.2.16 · Windows x64。Go 1.27.3 起，MyGo v1.0.0-beta.10 原生桌面 UI。工具只读一个 Touchstone 单端网络，按所选端口计算串扰功率和。默认在主窗口自计算绘制，也可在独立的 Cadence GUI 中计算。按用户指定的工作模式实施改动，Cadence 加载和计算流程以 v1.2.1 为兼容基准。
+`psxt_cal` · v1.2.17 · Windows x64。Go 1.27.3 起，MyGo v1.0.0-beta.10 原生桌面 UI。工具只读一个 Touchstone 单端网络，按所选端口计算串扰功率和。默认在主窗口自计算绘制，也可在独立的 Cadence GUI 中计算。按用户指定的工作模式实施改动，Cadence 加载和计算流程以 v1.2.1 为兼容基准。
 
 - `mygo.json` 提供产品名、版本、图标和许可标识。`main.go` 读取嵌入的清单，初始化应用；「关于」和 `--licenses` 共用 `licenses.go` 汇总的项目许可与第三方声明。公开用法见 [README.md](README.md)。
 - 唯一打包入口为 `pwsh -NoProfile -File .\build.ps1`（PowerShell 7），公开构建加 `-Public`。脚本通过锁定版本的原版 `go tool mygo build` 指定 `windows/amd64` 并跳过安装包。统一使用 `-trimpath -ldflags="-s -w"`，模块只读，关闭 VCS 信息嵌入；升级时核对 MyGo 实际传给 Go 的参数。

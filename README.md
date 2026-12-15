@@ -1,6 +1,6 @@
-# S参数串扰功率和计算
+# S参数PowerSum串扰计算
 
-`psxt_cal` · v1.2.16 · Windows x64
+`psxt_cal` · v1.2.17 · Windows x64
 
 从一个 Touchstone 单端网络中选择受害端口（Victim）和远端、近端攻击端口（FEXT、NEXT），查看各频点的串扰功率和。工具只读源文件，支持单端和差分两种端口模式。
 
