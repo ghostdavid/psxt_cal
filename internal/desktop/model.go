@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -362,10 +363,14 @@ func (a *App) recordCommands(text string) {
 		text = "\n\n" + text
 	}
 	a.debugCommands.Replace(end, end, text+"\n")
-	if a.debugCommands.Len() > 1_000_000 {
-		cut := a.debugCommands.Slice(0, a.debugCommands.Len()-800_000)
-		if boundary := strings.Index(cut, "\n\n"); boundary >= 0 {
-			a.debugCommands.Replace(0, boundary+2, "")
+	if n := a.debugCommands.Len(); n > 1_000_000 {
+		start := n - 800_000
+		tail := a.debugCommands.Slice(start, n)
+		if boundary := strings.Index(tail, "\n\n\n"); boundary >= 0 {
+			start += utf8.RuneCountInString(tail[:boundary+3])
+			a.debugCommands.Replace(0, start, "")
+		} else {
+			a.debugCommands.Replace(0, start, "# 命令过长，仅保留末尾内容\n")
 		}
 	}
 }
@@ -480,6 +485,9 @@ func (a *App) load(path string) {
 		<-sess.Done()
 		if ctx.Err() == nil {
 			a.post(gen, func() {
+				if a.session.Peek() != sess {
+					return
+				}
 				a.session.Set(nil)
 				a.status.Set("Cadence 已断开")
 				a.log("Cadence 会话已断开；请重新加载 S 参数。")
@@ -646,7 +654,10 @@ func (a *App) calculate() {
 				a.status.Set("计算完成")
 				a.log(strings.Join(names, "、") + " 计算完成，请在原 Cadence 窗口查看曲线。")
 			}
-			if a.session.Peek() == nil {
+			if errors.Is(err, cadence.ErrCalculationTimeout) {
+				a.session.Set(nil)
+				a.status.Set("计算超时，请重新加载")
+			} else if a.session.Peek() == nil {
 				a.status.Set("Cadence 已断开")
 			}
 		})

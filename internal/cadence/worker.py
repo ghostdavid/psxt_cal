@@ -150,9 +150,28 @@ class SessionEnded(Exception):
     pass
 
 
+class NetworkChanged(Exception):
+    pass
+
+
+def check_network(expected):
+    import curvedb
+    try:
+        networks = curvedb.get_loaded_networks()
+        if len(networks) == 1:
+            path = networks[0].file_path_name
+            if (isinstance(path, str) and os.path.isabs(path) and
+                    os.path.normcase(os.path.normpath(path)) == expected):
+                return
+    except Exception as err:
+        raise NetworkChanged('Cannot verify loaded network: ' + str(err)) from err
+    raise NetworkChanged('Expected only the originally loaded network')
+
+
 class Host:
-    def __init__(self, link, api):
+    def __init__(self, link, api, path):
         self.link, self.api = link, api
+        self.expected = os.path.normcase(os.path.normpath(path))
         self.yield_to_ui = get_ui_pump(api)
 
     def pump_ui(self):
@@ -165,6 +184,8 @@ class Host:
 
     def call(self, job_id, label, fn, *args):
         self.pump_ui()
+        print('PSXT #%d: checking loaded network' % job_id, flush=True)
+        check_network(self.expected)
         print('PSXT #%d: calling %s' % (job_id, label), flush=True)
         result = fn(*args)
         if result is False:
@@ -177,6 +198,8 @@ class Host:
         seq = job['id']
         try:
             calculate(job, lambda label, fn, *args: self.call(seq, label, fn, *args))
+        except NetworkChanged as err:
+            self.link.write_event(seq, 'network_changed', str(err)[:2500])
         except SessionEnded:
             raise
         except Exception as err:
@@ -241,7 +264,7 @@ def attach(sock, key, nonce, receive, host=None):
     try:
         try:
             api = get_host(host)
-            runner = Host(link, api)
+            runner = Host(link, api, job['path'])
             runner.pump_ui()
             sock.settimeout(None)
             threading.Thread(target=link.read_loop, daemon=True).start()

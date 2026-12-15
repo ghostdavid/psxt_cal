@@ -108,33 +108,35 @@ func (d *Document) transformed(ctx context.Context, target float64, readers, wor
 	})
 }
 
-func (d *Document) ReadSelected(ctx context.Context, entries [][2]int, readers, workers int, target float64) ([]Sample, error) {
+// ReadSelected lends each batch to consume until it returns.
+func (d *Document) ReadSelected(ctx context.Context, entries [][2]int, readers, workers int, target float64, consume func([]Sample) error) error {
 	if d.ReferenceError != nil {
-		return nil, d.ReferenceError
+		return d.ReferenceError
 	}
 	n := len(d.Names)
 	if len(entries) == 0 {
-		return nil, errors.New("未指定矩阵元素")
+		return errors.New("未指定矩阵元素")
 	}
 	for _, p := range entries {
 		if p[0] < 1 || p[0] > n || p[1] < 1 || p[1] > n {
-			return nil, errors.New("请求的矩阵位置越界")
+			return errors.New("请求的矩阵位置越界")
 		}
 	}
-	var samples []Sample
-	if target == 0 || target == d.CommonOhms() {
-		err := d.readBatches(ctx, entries, readers, 256, func(batch []Sample) error { samples = append(samples, batch...); return nil })
-		return samples, err
+	batchSize := min(256, (16<<20)/(16*len(entries)))
+	if batchSize == 0 {
+		return errors.New("单频选定元素超过 16 MiB")
 	}
-	err := d.transformed(ctx, target, readers, workers, func(batch []Sample) error {
-		for _, sample := range batch {
+	if target == 0 || target == d.CommonOhms() {
+		return d.readBatches(ctx, entries, readers, batchSize, consume)
+	}
+	return d.transformed(ctx, target, readers, min(workers, batchSize), func(batch []Sample) error {
+		for j, sample := range batch {
 			values := make([]complex128, len(entries))
 			for i, p := range entries {
 				values[i] = sample.Values[(p[0]-1)*n+p[1]-1]
 			}
-			samples = append(samples, Sample{Hz: sample.Hz, Values: values})
+			batch[j].Values = values
 		}
-		return nil
+		return consume(batch)
 	})
-	return samples, err
 }

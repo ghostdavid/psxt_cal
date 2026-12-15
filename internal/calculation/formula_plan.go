@@ -19,7 +19,7 @@ type curvePlan struct {
 	curves   [3]expression[float64]
 }
 
-func compileCurves(mode Mode) (*curvePlan, error) {
+func compileCurves(mode Mode, available [3]bool) (*curvePlan, error) {
 	name, text := "单端耦合", 单端耦合
 	inputs := map[string]int{"S": 0}
 	if mode == Differential {
@@ -34,6 +34,9 @@ func compileCurves(mode Mode) (*curvePlan, error) {
 	p := &curvePlan{coupling: coupling, stride: len(inputs)}
 	curves := realCompiler(nil, p.compileSum)
 	for i, formula := range [...]Curve{{"PSFEXT", PSFEXT}, {"PSNEXT", PSNEXT}, {"PSXT", PSXT}} {
+		if !available[i] {
+			continue
+		}
 		p.curves[i], err = curves.parse(formula.Name, formula.Expression)
 		if err != nil {
 			return nil, err
@@ -113,5 +116,11 @@ func (p *curvePlan) evaluate(fext, next []complex128, sums []float64) [3]float64
 		}
 		sums[i] = sum
 	}
-	return [3]float64{p.curves[0](sums), p.curves[1](sums), p.curves[2](sums)}
+	var db [3]float64
+	for i, curve := range p.curves {
+		if curve != nil {
+			db[i] = curve(sums)
+		}
+	}
+	return db
 }

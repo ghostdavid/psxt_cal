@@ -72,7 +72,7 @@ func (r *request) commands() string {
 		}, "\n")
 	case "calculate":
 		var b strings.Builder
-		b.WriteString("import curvedb\nviewMgr = curvedb.get_view_manager()")
+		b.WriteString("import curvedb\n# 每次调用前核对唯一网络的完整路径\nnetworks = curvedb.get_loaded_networks()\npath = networks[0].file_path_name\nviewMgr = curvedb.get_view_manager()")
 		for _, update := range r.Curves {
 			fmt.Fprintf(&b, "\ncurvedb.delete_curves({'Curve': [%s]})", pythonString(update.Delete))
 			if c := update.Create; c != nil {

@@ -40,7 +40,9 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 	if err := s.Validate(len(d.Names)); err != nil {
 		return nil, err
 	}
-	plan, err := compileCurves(s.Mode)
+	far, near := len(s.FEXT) > 0, len(s.NEXT) > 0
+	result := &Result{Available: [3]bool{far, near, far && near}}
+	plan, err := compileCurves(s.Mode, result.Available)
 	if err != nil {
 		return nil, err
 	}
@@ -55,42 +57,60 @@ func Local(ctx context.Context, d *touchstone.Document, s Selection, readers, wo
 			}
 		}
 	}
-	samples, err := d.ReadSelected(ctx, entries, readers, workers, targetOhms)
+	split := len(s.FEXT) * step
+	err = d.ReadSelected(ctx, entries, readers, workers, targetOhms, func(batch []touchstone.Sample) error {
+		return result.appendBatch(ctx, plan, batch, split, workers)
+	})
 	if err != nil {
 		return nil, err
 	}
-	result := &Result{Points: make([]Point, len(samples)), peaks: make([][3]int, len(samples)), Available: [3]bool{len(s.FEXT) > 0, len(s.NEXT) > 0, len(s.FEXT) > 0 && len(s.NEXT) > 0}}
-	split := len(s.FEXT) * step
-	workers = min(len(samples), max(1, workers))
+	return result, nil
+}
+
+func (r *Result) appendBatch(ctx context.Context, plan *curvePlan, batch []touchstone.Sample, split, workers int) error {
+	const maxPoints = 4 << 20
+	start := len(r.Points)
+	if start+len(batch) > maxPoints {
+		return fmt.Errorf("本地计算最多支持 %d 个频点", maxPoints)
+	}
+	r.Points = append(r.Points, make([]Point, len(batch))...)
+	workers = min(len(batch), max(1, workers))
 	var wg sync.WaitGroup
 	for k := range workers {
 		wg.Go(func() {
 			sums := make([]float64, len(plan.terms))
-			for i := k; i < len(samples); i += workers {
+			for i := k; i < len(batch); i += workers {
 				if ctx.Err() != nil {
 					return
 				}
-				row := samples[i]
+				row := batch[i]
 				db := plan.evaluate(row.Values[:split], row.Values[split:], sums)
-				result.Points[i] = Point{Hz: row.Hz, DB: db}
+				r.Points[start+i] = Point{Hz: row.Hz, DB: db}
 			}
 		})
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var peak [3]int
-	for i, p := range result.Points {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if start > 0 {
+		peak = r.peaks[start-1]
+	}
+	for i := start; i < len(r.Points); i++ {
+		p := r.Points[i]
 		for j, v := range p.DB {
-			if math.IsNaN(v) || math.IsInf(v, 1) {
-				return nil, fmt.Errorf("频率 %g Hz 的功率超出范围", p.Hz)
+			if !r.Available[j] {
+				continue
 			}
-			if v > result.Points[peak[j]].DB[j] {
+			if math.IsNaN(v) || math.IsInf(v, 1) {
+				return fmt.Errorf("频率 %g Hz 的功率超出范围", p.Hz)
+			}
+			if v > r.Points[peak[j]].DB[j] {
 				peak[j] = i
 			}
 		}
-		result.peaks[i] = peak
+		r.peaks = append(r.peaks, peak)
 	}
-	return result, nil
+	return nil
 }

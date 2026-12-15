@@ -104,9 +104,10 @@ type Sample struct {
 }
 
 type block struct {
-	numbers []float64
-	end     bool
-	err     error
+	numbers  []float64
+	lineEnds []int
+	end      bool
+	err      error
 }
 
 // A line belongs to the block containing its first byte, even across a ReadAt boundary.
@@ -186,6 +187,7 @@ func (b *block) read(ctx context.Context, f *os.File, start, limit, size int64, 
 			b.numbers = append(b.numbers, v)
 			line = bytes.TrimSpace(line[i:])
 		}
+		b.lineEnds = append(b.lineEnds, len(b.numbers))
 	}
 	return nil
 }
@@ -223,7 +225,6 @@ func (d *Document) readBatches(ctx context.Context, entries [][2]int, threads, b
 	}
 	var sample Sample
 	var field, next int
-	var a float64
 	size := d.stamp.Size()
 	threads = max(1, threads)
 	chunk := min(int64(512<<10), max(int64(4096), (size-d.dataOffset)/int64(threads)))
@@ -238,6 +239,8 @@ func (d *Document) readBatches(ctx context.Context, entries [][2]int, threads, b
 			lo := start + int64(i)*chunk
 			b := &blocks[i]
 			b.numbers = b.numbers[:0]
+			b.lineEnds = b.lineEnds[:0]
+			b.end = false
 			wg.Go(func() { b.err = b.read(ctx, f, lo, min(size, lo+chunk), size, lo == d.dataOffset) })
 		}
 		wg.Wait()
@@ -248,31 +251,36 @@ func (d *Document) readBatches(ctx context.Context, entries [][2]int, threads, b
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			for _, v := range b.numbers {
+			begin := 0
+			for _, end := range b.lineEnds {
+				line := b.numbers[begin:end]
+				begin = end
+				// Only a frequency starts an odd-length line; pairs never straddle lines.
+				if (field == 0) != (len(line)%2 == 1) || field+len(line) > width {
+					return fmt.Errorf("第 %d 个频点矩阵错位：已有 %d 项，本行 %d 项，含频率应为 %d 项，请检查频率和数值对", points+1, field, len(line), width)
+				}
 				if field == 0 {
-					hz := v * m.unit
+					hz := line[0] * m.unit
 					if hz < 0 || math.IsInf(hz, 0) || points > 0 && hz <= lastHz {
 						return fmt.Errorf("第 %d 个频点无效或未递增，请检查矩阵宽度与频率", points+1)
 					}
 					lastHz = hz
 					sample = Sample{Hz: hz, Values: make([]complex128, stored)}
-					next = 0
-				} else if entries == nil {
-					if field%2 == 1 {
-						a = v
-					} else {
-						sample.Values[field/2-1] = m.value(a, v)
+					field, next = 1, 0
+					line = line[1:]
+				}
+				if entries == nil {
+					for i := 0; i < len(line); i += 2 {
+						sample.Values[(field+i)/2] = m.value(line[i], line[i+1])
 					}
-				} else if next < len(targets) {
-					if field == targets[next].at {
-						a = v
-					}
-					for next < len(targets) && field == targets[next].at+1 {
-						sample.Values[targets[next].slot] = m.value(a, v)
+				} else {
+					for next < len(targets) && targets[next].at < field+len(line) {
+						i := targets[next].at - field
+						sample.Values[targets[next].slot] = m.value(line[i], line[i+1])
 						next++
 					}
 				}
-				field++
+				field += len(line)
 				if field == width {
 					if entries == nil {
 						m.expand(sample.Values, n)

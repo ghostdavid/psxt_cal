@@ -25,6 +25,7 @@ import (
 //go:embed worker.py
 var bridge []byte
 
+var ErrCalculationTimeout = errors.New("Cadence 计算等待超过 5 分钟，已断开会话。结果未知，请查看 Cadence 窗口并重新加载文件")
 var ErrCalculationUnavailable = errors.New("Cadence 计算通道未就绪（需要 sigrity.yield_to_ui）")
 
 type Session struct {
@@ -279,13 +280,22 @@ func (s *Session) Calculate(curves []calculation.Curve) error {
 	if err := s.send(r); err != nil {
 		return err
 	}
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
 	select {
+	case <-timer.C:
+		s.Close()
+		return ErrCalculationTimeout
 	case <-s.done:
 		return fmt.Errorf("会话已断开，计算结果未知，请查看 Cadence 窗口：%w", s.readErr)
 	case ev := <-s.events:
-		if ev.ID != r.ID || ev.Step != 0 || (ev.Kind != "done" && ev.Kind != "error") {
+		if ev.ID != r.ID || ev.Step != 0 || (ev.Kind != "done" && ev.Kind != "error" && ev.Kind != "network_changed") {
 			s.Close()
 			return errors.New("计算回报与当前任务不匹配，已断开会话")
+		}
+		if ev.Kind == "network_changed" {
+			s.Close()
+			return fmt.Errorf("无法确认 Cadence 中仅有原网络，已停止计算，请重新加载文件：%s", ev.Text)
 		}
 		if ev.Kind == "error" {
 			return fmt.Errorf("Cadence 计算错误：%s；已执行的步骤不会回滚", ev.Text)
