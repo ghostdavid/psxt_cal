@@ -271,7 +271,9 @@ func drawPlot(p *ui.Painter, r ui.Rect, result *calculation.Result, scale plotSc
 			p.StrokePath(&path, stroke, curveColors[i])
 		}
 	})
+	legend := metrics.drawLegend(p, area, shown, stroke)
 	if annotate {
-		drawPeaks(p, &labels, peaks, area, r, peakStyle)
+		placePeaks(&labels, area, r, legend)
+		drawPeaks(p, &labels, peaks, peakStyle)
 	}
 }

@@ -109,6 +109,38 @@ func (m plotMetrics) drawAxes(p *ui.Painter, area ui.Rect, scale plotScale) {
 	})
 }
 
+func (m plotMetrics) drawLegend(p *ui.Painter, area ui.Rect, shown [3]bool, stroke float32) ui.Rect {
+	const inset, pad, gap = 8, 6, 6
+	style := s.Of(s.FontSize(m.size), s.FontWeight(s.Semibold))
+	var width, rowHeight, rows float32
+	for i, name := range curveNames {
+		if shown[i] {
+			label := p.ShapeText(name, style, 0)
+			width = max(width, label.Width)
+			rowHeight = max(rowHeight, label.Height+2)
+			rows++
+		}
+	}
+	line := 2 * m.size
+	box := ui.Rect{X: area.X + inset, Y: area.Y + inset, W: 2*pad + line + gap + width, H: 2*pad + rows*rowHeight}
+	if rows == 0 || box.W+2*inset > area.W || box.H+2*inset > area.H {
+		return ui.Rect{}
+	}
+	p.Fill(box, theme.Surface.Alpha(0.9), 3)
+	p.Border(box, theme.Border, 1, 3)
+	x, y := box.X+pad, box.Y+pad+rowHeight/2
+	for i, name := range curveNames {
+		if !shown[i] {
+			continue
+		}
+		label := p.ShapeText(name, style, 0)
+		p.Line(x, y, x+line, y, max(2, stroke), curveColors[i])
+		p.Text(label, x+line+gap, y-label.Height/2, curveColors[i])
+		y += rowHeight
+	}
+	return box
+}
+
 type plotScale struct {
 	shown                 [3]bool
 	start, end, low, high float64
@@ -293,7 +325,7 @@ func (l *peakLabel) avoid(x0, y0, x1, y1 float32) {
 	l.candidates = keep
 }
 
-func placePeaks(labels *[3]peakLabel, area, canvas ui.Rect) {
+func placePeaks(labels *[3]peakLabel, area, canvas, legend ui.Rect) {
 	var visible []int
 	for i, l := range labels {
 		if !l.box.Empty() {
@@ -306,6 +338,9 @@ func placePeaks(labels *[3]peakLabel, area, canvas ui.Rect) {
 		l := &labels[i]
 		placed := false
 		for _, b := range l.candidates {
+			if !legend.Empty() && (!legend.Intersect(b).Empty() || crossesBox(l.at, b.Center(), legend)) {
+				continue
+			}
 			free := true
 			for _, j := range visible[:k] {
 				prev := labels[j]
@@ -378,8 +413,7 @@ func drawLeader(p *ui.Painter, l peakLabel, color s.Color) {
 	p.FillPath(&head, color)
 }
 
-func drawPeaks(p *ui.Painter, labels *[3]peakLabel, peaks [3]calculation.Point, area, canvas ui.Rect, peakStyle s.Attr) {
-	placePeaks(labels, area, canvas)
+func drawPeaks(p *ui.Painter, labels *[3]peakLabel, peaks [3]calculation.Point, peakStyle s.Attr) {
 	for i, l := range labels {
 		if !l.box.Empty() {
 			drawLeader(p, l, curveColors[i])
